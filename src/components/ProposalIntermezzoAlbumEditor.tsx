@@ -28,9 +28,15 @@ import { useOfflineStatus } from '../contexts/OfflineContext';
 import { DriveImage } from './DriveImage';
 
 const CUSTOM_PROGRAM_SENTINEL = '__custom__';
-const MAX_PHOTOS_PER_SECTION = 4;
+const MAX_REPORT_PHOTOS_PER_SECTION = 4;
+const MAX_ARCHIVE_PHOTOS_PER_SECTION = 24;
 
-type AlbumSectionKey = 'page1Photos' | 'page2Photos' | 'closingPhotos';
+type AlbumSectionKey =
+  | 'page1Photos'
+  | 'page2Photos'
+  | 'closingPhotos'
+  | 'resesPhotos'
+  | 'otherPhotos';
 
 interface AlbumSectionMeta {
   key: AlbumSectionKey;
@@ -38,6 +44,8 @@ interface AlbumSectionMeta {
   title: string;
   description: string;
   placeholderCaption: string;
+  maxPhotos: number;
+  isReportSection: boolean;
 }
 
 const ALBUM_SECTIONS: AlbumSectionMeta[] = [
@@ -46,24 +54,50 @@ const ALBUM_SECTIONS: AlbumSectionMeta[] = [
     shortLabel: 'Hal. 1 · Simbolis',
     title: 'Halaman 1 — Penyerahan Simbolis',
     description:
-      'Maksimal 4 foto penyerahan bantuan secara simbolis kepada perwakilan KPM pada halaman pembuka laporan.',
+      'Maksimal 4 foto penyerahan bantuan secara simbolis kepada perwakilan KPM pada halaman pembuka laporan F4.',
     placeholderCaption: 'Contoh: Penyerahan simbolis paket bantuan usaha',
+    maxPhotos: MAX_REPORT_PHOTOS_PER_SECTION,
+    isReportSection: true,
   },
   {
     key: 'page2Photos',
     shortLabel: 'Hal. 2 · Barang',
     title: 'Halaman 2 — Dokumentasi Barang Bantuan',
     description:
-      'Maksimal 4 foto unit/tumpukan barang bantuan sebelum atau saat penyaluran pada halaman kedua laporan.',
+      'Maksimal 4 foto unit/tumpukan barang bantuan sebelum atau saat penyaluran pada halaman kedua laporan F4.',
     placeholderCaption: 'Contoh: Unit bantuan peralatan usaha siap salur',
+    maxPhotos: MAX_REPORT_PHOTOS_PER_SECTION,
+    isReportSection: true,
   },
   {
     key: 'closingPhotos',
     shortLabel: 'Penutup',
-    title: 'Foto Penutup (Opsional)',
+    title: 'Foto Penutup Laporan (Opsional)',
     description:
-      'Maksimal 4 foto dokumentasi bersama spanduk kegiatan atau penandatanganan BAST. Mengisi sisa slot halaman terakhir KPM atau halaman baru.',
+      'Maksimal 4 foto dokumentasi bersama spanduk kegiatan atau penandatanganan BAST. Masuk ke akhir laporan F4.',
     placeholderCaption: 'Contoh: Foto bersama penerima bantuan & penandatanganan BAST',
+    maxPhotos: MAX_REPORT_PHOTOS_PER_SECTION,
+    isReportSection: true,
+  },
+  {
+    key: 'resesPhotos',
+    shortLabel: 'Foto Reses',
+    title: 'Arsip Foto Reses (Tidak Masuk Laporan F4)',
+    description:
+      'Penyimpanan khusus dokumentasi reses di lokasi proposal ini (maks. 24 foto). Disimpan rapi per proposal untuk berkas laporan terpisah — tidak dicetak di Laporan Dokumentasi F4.',
+    placeholderCaption: 'Contoh: Dokumentasi reses anggota dewan bersama warga',
+    maxPhotos: MAX_ARCHIVE_PHOTOS_PER_SECTION,
+    isReportSection: false,
+  },
+  {
+    key: 'otherPhotos',
+    shortLabel: 'Foto Lainnya',
+    title: 'Arsip Foto Lainnya (Tidak Masuk Laporan F4)',
+    description:
+      'Penyimpanan dokumentasi pendukung lain di lokasi proposal ini (maks. 24 foto). Tidak dimasukkan ke dalam cetakan Laporan Dokumentasi F4.',
+    placeholderCaption: 'Contoh: Dokumentasi tambahan lapangan / koordinasi',
+    maxPhotos: MAX_ARCHIVE_PHOTOS_PER_SECTION,
+    isReportSection: false,
   },
 ];
 
@@ -184,9 +218,11 @@ export function normalizeProposalReportAlbum(
       page1Photos: [],
       page2Photos: [],
       closingPhotos: [],
+      resesPhotos: [],
+      otherPhotos: [],
     };
   }
-  const sanitizeList = (list: unknown): ProposalReportAlbumPhoto[] => {
+  const sanitizeList = (list: unknown, maxLen: number): ProposalReportAlbumPhoto[] => {
     if (!Array.isArray(list)) return [];
     return list
       .filter(
@@ -198,12 +234,14 @@ export function normalizeProposalReportAlbum(
               (item as ProposalReportAlbumPhoto).file
           )
       )
-      .slice(0, MAX_PHOTOS_PER_SECTION);
+      .slice(0, maxLen);
   };
   return {
-    page1Photos: sanitizeList(album.page1Photos),
-    page2Photos: sanitizeList(album.page2Photos),
-    closingPhotos: sanitizeList(album.closingPhotos),
+    page1Photos: sanitizeList(album.page1Photos, MAX_REPORT_PHOTOS_PER_SECTION),
+    page2Photos: sanitizeList(album.page2Photos, MAX_REPORT_PHOTOS_PER_SECTION),
+    closingPhotos: sanitizeList(album.closingPhotos, MAX_REPORT_PHOTOS_PER_SECTION),
+    resesPhotos: sanitizeList(album.resesPhotos, MAX_ARCHIVE_PHOTOS_PER_SECTION),
+    otherPhotos: sanitizeList(album.otherPhotos, MAX_ARCHIVE_PHOTOS_PER_SECTION),
   };
 }
 
@@ -230,14 +268,17 @@ export function ProposalIntermezzoAlbumEditor({
 
   const activeMeta =
     ALBUM_SECTIONS.find((s) => s.key === activeTab) || ALBUM_SECTIONS[0];
-  const currentPhotos = normalizedAlbum[activeTab];
-  const remainingSlots = Math.max(0, MAX_PHOTOS_PER_SECTION - currentPhotos.length);
+  const currentPhotos = normalizedAlbum[activeTab] || [];
+  const maxForSection = activeMeta.maxPhotos;
+  const remainingSlots = Math.max(0, maxForSection - currentPhotos.length);
   const isBusy = Boolean(uploadingLabel) || Boolean(deletingPhotoId);
 
   const commitSection = (sectionKey: AlbumSectionKey, nextList: ProposalReportAlbumPhoto[]) => {
+    const secMeta = ALBUM_SECTIONS.find((s) => s.key === sectionKey);
+    const limit = secMeta?.maxPhotos ?? MAX_REPORT_PHOTOS_PER_SECTION;
     onChange({
       ...normalizedAlbum,
-      [sectionKey]: nextList.slice(0, MAX_PHOTOS_PER_SECTION),
+      [sectionKey]: nextList.slice(0, limit),
     });
   };
 
@@ -249,10 +290,10 @@ export function ProposalIntermezzoAlbumEditor({
     setLocalError(null);
     setConfirmDeleteId(null);
 
-    const available = MAX_PHOTOS_PER_SECTION - currentPhotos.length;
+    const available = maxForSection - currentPhotos.length;
     if (available <= 0) {
       setLocalError(
-        `Slot ${activeMeta.shortLabel} sudah penuh (maksimal ${MAX_PHOTOS_PER_SECTION} foto). Hapus salah satu foto terlebih dahulu.`
+        `Slot ${activeMeta.shortLabel} sudah penuh (maksimal ${maxForSection} foto). Hapus salah satu foto terlebih dahulu.`
       );
       return;
     }
@@ -291,7 +332,7 @@ export function ProposalIntermezzoAlbumEditor({
         setLocalError(`Sebagian foto gagal diunggah: ${failedNames.join('; ')}`);
       } else if (skippedCount > 0) {
         setLocalError(
-          `${uploadedEntries.length} foto berhasil diunggah. ${skippedCount} foto dilewati karena batas maksimal ${MAX_PHOTOS_PER_SECTION} foto per halaman.`
+          `${uploadedEntries.length} foto berhasil diunggah. ${skippedCount} foto dilewati karena batas maksimal ${maxForSection} foto pada kategori ini.`
         );
       }
     } finally {
@@ -345,44 +386,96 @@ export function ProposalIntermezzoAlbumEditor({
     }
   };
 
-  const totalCount =
+  const reportSections = ALBUM_SECTIONS.filter((s) => s.isReportSection);
+  const archiveSections = ALBUM_SECTIONS.filter((s) => !s.isReportSection);
+
+  const reportPhotoCount =
     normalizedAlbum.page1Photos.length +
     normalizedAlbum.page2Photos.length +
     normalizedAlbum.closingPhotos.length;
+  const archivePhotoCount =
+    (normalizedAlbum.resesPhotos?.length || 0) + (normalizedAlbum.otherPhotos?.length || 0);
 
   return (
     <div className="space-y-3.5">
-      {/* Segmented Tabs */}
-      <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1">
-        {ALBUM_SECTIONS.map((sec) => {
-          const count = normalizedAlbum[sec.key].length;
-          const isActive = activeTab === sec.key;
-          return (
-            <button
-              key={sec.key}
-              type="button"
-              onClick={() => {
-                setActiveTab(sec.key);
-                setConfirmDeleteId(null);
-                setLocalError(null);
-              }}
-              className={`min-h-[40px] rounded-lg px-2 py-1.5 text-center text-xs font-semibold transition-colors whitespace-nowrap ${
-                isActive
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <span className="truncate">{sec.shortLabel}</span>
-              <span
-                className={`ml-1.5 font-mono text-[11px] tabular-nums ${
-                  isActive ? 'text-teal-700' : 'text-slate-400'
+      {/* Row 1: Foto Masuk Laporan F4 (Simbolis, Barang, Penutup) */}
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between text-[11px]">
+          <span className="font-semibold text-slate-600">Masuk Laporan F4</span>
+          <span className="font-mono text-slate-400 tabular-nums">{reportPhotoCount} foto</span>
+        </div>
+        <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1">
+          {reportSections.map((sec) => {
+            const count = (normalizedAlbum[sec.key] || []).length;
+            const isActive = activeTab === sec.key;
+            return (
+              <button
+                key={sec.key}
+                type="button"
+                onClick={() => {
+                  setActiveTab(sec.key);
+                  setConfirmDeleteId(null);
+                  setLocalError(null);
+                }}
+                className={`min-h-[38px] rounded-lg px-2 py-1.5 text-center text-xs font-semibold transition-colors whitespace-nowrap ${
+                  isActive
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                {count}/{MAX_PHOTOS_PER_SECTION}
-              </span>
-            </button>
-          );
-        })}
+                <span className="truncate">{sec.shortLabel}</span>
+                <span
+                  className={`ml-1.5 font-mono text-[11px] tabular-nums ${
+                    isActive ? 'text-teal-700' : 'text-slate-400'
+                  }`}
+                >
+                  {count}/{sec.maxPhotos}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Row 2: Arsip Terpisah — Foto Reses & Foto Lainnya (Tidak masuk Laporan F4) */}
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between text-[11px]">
+          <span className="font-semibold text-slate-500">
+            Arsip Terpisah <span className="font-normal text-slate-400">(Tidak masuk Laporan F4)</span>
+          </span>
+          <span className="font-mono text-slate-400 tabular-nums">{archivePhotoCount} foto</span>
+        </div>
+        <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1">
+          {archiveSections.map((sec) => {
+            const count = (normalizedAlbum[sec.key] || []).length;
+            const isActive = activeTab === sec.key;
+            return (
+              <button
+                key={sec.key}
+                type="button"
+                onClick={() => {
+                  setActiveTab(sec.key);
+                  setConfirmDeleteId(null);
+                  setLocalError(null);
+                }}
+                className={`min-h-[38px] rounded-lg px-2.5 py-1.5 text-center text-xs font-semibold transition-colors whitespace-nowrap ${
+                  isActive
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <span className="truncate">{sec.shortLabel}</span>
+                <span
+                  className={`ml-1.5 font-mono text-[11px] tabular-nums ${
+                    isActive ? 'text-teal-700' : 'text-slate-400'
+                  }`}
+                >
+                  {count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* Active Section Description & Totals */}
@@ -394,7 +487,10 @@ export function ProposalIntermezzoAlbumEditor({
           </p>
         </div>
         <div className="text-right text-[11px] text-slate-500 tabular-nums shrink-0">
-          Total album: <span className="font-semibold text-slate-800">{totalCount}</span> foto
+          Terisi:{' '}
+          <span className="font-semibold text-slate-800">
+            {currentPhotos.length}/{maxForSection}
+          </span>
         </div>
       </div>
 
@@ -490,9 +586,11 @@ export function ProposalIntermezzoAlbumEditor({
             Belum ada foto pada {activeMeta.title}
           </p>
           <p className="mt-1 text-[11px] text-slate-500">
-            {activeTab === 'closingPhotos'
-              ? 'Bagian ini bersifat opsional. Tambahkan foto bersama / BAST jika ingin melengkapi akhir laporan.'
-              : 'Unggah hingga 4 foto agar halaman intermezzo ini tampil otomatis saat mencetak laporan.'}
+            {!activeMeta.isReportSection
+              ? 'Foto pada bagian ini tersimpan rapi sebagai arsip proposal di Google Drive dan tidak dicetak ke Laporan F4.'
+              : activeTab === 'closingPhotos'
+                ? 'Bagian ini bersifat opsional. Tambahkan foto bersama / BAST jika ingin melengkapi akhir laporan.'
+                : 'Unggah hingga 4 foto agar halaman intermezzo ini tampil otomatis saat mencetak laporan.'}
           </p>
         </div>
       ) : (

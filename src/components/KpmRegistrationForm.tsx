@@ -622,6 +622,15 @@ export function KpmRegistrationForm({
     return [...(state?.emptySlots || [])].sort((a, b) => a.slotNumber - b.slotNumber);
   }, [isStandaloneMode, proposalSlotMap, values.proposalId, values.proposal, values.tahun, proposals]);
 
+  const targetSlotItemCode = useMemo(() => {
+    const raw = (targetSlot?.item || '').trim().toUpperCase();
+    if (!raw) return '';
+    const matched = resolvedItemOptions.find((i) => i.code.trim().toUpperCase() === raw);
+    return matched ? matched.code : raw;
+  }, [targetSlot?.item, resolvedItemOptions]);
+
+  const isTargetSlotItemLocked = Boolean(!editingRecord && targetSlot && targetSlotItemCode);
+
   const originItemCode = useMemo(
     () => (editingRecord?.item || '').trim().toUpperCase(),
     [editingRecord?.item]
@@ -635,6 +644,20 @@ export function KpmRegistrationForm({
       values.proposal === editingRecord.proposal &&
       values.tahun === editingRecord.tahun
   );
+
+  const proposalActiveKpmCount = useMemo(() => {
+    if (isStandaloneMode || !values.proposal?.trim()) return 0;
+    return existingRecords.filter((r) => {
+      if (r.validasi !== 'accepted') return false;
+      if (editingRecord && r.id === editingRecord.id) return false;
+      if (selectedProposalRecord?.id && r.proposalId) {
+        return r.proposalId === selectedProposalRecord.id;
+      }
+      return r.proposal === values.proposal && (!values.tahun || r.tahun === values.tahun);
+    }).length;
+  }, [isStandaloneMode, values.proposal, values.tahun, existingRecords, editingRecord, selectedProposalRecord?.id]);
+
+  const proposalQuotaLimit = selectedProposalRecord?.jumlahKpm ?? 66;
 
   const emptySlotsByItem = useMemo(() => {
     const recById = new Map(existingRecords.map((r) => [r.id, r]));
@@ -652,6 +675,44 @@ export function KpmRegistrationForm({
     return map;
   }, [availableEmptySlots, existingRecords]);
 
+  const untypedEmptySlots = useMemo(() => {
+    const recById = new Map(existingRecords.map((r) => [r.id, r]));
+    return availableEmptySlots.filter((slot) => {
+      const explicit = (slot.item || '').trim();
+      const fromPrev = slot.previousKpmId ? (recById.get(slot.previousKpmId)?.item || '').trim() : '';
+      return !explicit && !fromPrev;
+    });
+  }, [availableEmptySlots, existingRecords]);
+
+  const isIncomingProposalWithEmptySlots = Boolean(
+    !isStandaloneMode &&
+      values.proposal?.trim() &&
+      !isSameAcceptedProposalItemLocked &&
+      !targetSlot &&
+      availableEmptySlots.length > 0
+  );
+
+  const isIncomingEmptySlotItemRestricted = Boolean(
+    isIncomingProposalWithEmptySlots &&
+      emptySlotsByItem.size > 0 &&
+      untypedEmptySlots.length === 0
+  );
+
+  const allowedIncomingEmptyItemCodes = useMemo(
+    () => Array.from(emptySlotsByItem.keys()),
+    [emptySlotsByItem]
+  );
+
+  const isProposalQuotaFullWithoutEmpty = Boolean(
+    !isStandaloneMode &&
+      values.proposal?.trim() &&
+      !isSameAcceptedProposalItemLocked &&
+      !targetSlot &&
+      availableEmptySlots.length === 0 &&
+      selectedProposalRecord &&
+      proposalActiveKpmCount >= proposalQuotaLimit
+  );
+
   const availableOtherEmptyItemCodes = useMemo(
     () => Array.from(emptySlotsByItem.keys()).filter((c) => c !== originItemCode),
     [emptySlotsByItem, originItemCode]
@@ -665,15 +726,108 @@ export function KpmRegistrationForm({
     return emptySlotsByItem.get(currentItemUpper) ?? [];
   }, [isSameAcceptedProposalItemLocked, currentItemUpper, originItemCode, emptySlotsByItem]);
 
+  const matchingEmptySlotsForIncoming = useMemo(() => {
+    if (!isIncomingProposalWithEmptySlots) return [];
+    if (!currentItemUpper) return availableEmptySlots;
+    const typed = emptySlotsByItem.get(currentItemUpper) ?? [];
+    if (typed.length > 0) return typed;
+    if (untypedEmptySlots.length > 0) return untypedEmptySlots;
+    return [];
+  }, [
+    isIncomingProposalWithEmptySlots,
+    currentItemUpper,
+    availableEmptySlots,
+    emptySlotsByItem,
+    untypedEmptySlots,
+  ]);
+
+  // Sinkronkan item & nomor baris kosong otomatis saat targetSlot aktif atau saat memilih proposal yang memiliki Baris Kosong
+  useEffect(() => {
+    if (isTargetSlotItemLocked && targetSlot) {
+      if (values.item !== targetSlotItemCode) {
+        setValues((prev) => ({ ...prev, item: targetSlotItemCode }));
+      }
+      if (selectedEmptySlotNo !== targetSlot.slotNumber) {
+        setSelectedEmptySlotNo(targetSlot.slotNumber);
+      }
+      return;
+    }
+
+    if (!isIncomingProposalWithEmptySlots) return;
+
+    if (isIncomingEmptySlotItemRestricted) {
+      const allowedCodes = Array.from(emptySlotsByItem.keys());
+      const curUpper = (values.item || '').trim().toUpperCase();
+      if (!curUpper || !emptySlotsByItem.has(curUpper)) {
+        if (allowedCodes.length === 1) {
+          const onlyCode = allowedCodes[0];
+          const canonical =
+            resolvedItemOptions.find((i) => i.code.trim().toUpperCase() === onlyCode)?.code ||
+            onlyCode;
+          const firstSlot = emptySlotsByItem.get(onlyCode)?.[0]?.slotNumber ?? null;
+          setValues((prev) => ({ ...prev, item: canonical }));
+          setSelectedEmptySlotNo(firstSlot);
+        } else {
+          if (curUpper) {
+            setValues((prev) => ({ ...prev, item: '' }));
+          }
+          if (selectedEmptySlotNo !== null) {
+            setSelectedEmptySlotNo(null);
+          }
+        }
+        return;
+      }
+      const validSlots = emptySlotsByItem.get(curUpper) ?? [];
+      if (
+        validSlots.length > 0 &&
+        (!selectedEmptySlotNo || !validSlots.some((s) => s.slotNumber === selectedEmptySlotNo))
+      ) {
+        setSelectedEmptySlotNo(validSlots[0].slotNumber);
+      }
+      return;
+    }
+
+    // Ada baris kosong tanpa kunci item spesifik -> tetap otomatis isi baris kosong paling atas
+    if (
+      !selectedEmptySlotNo ||
+      !availableEmptySlots.some((s) => s.slotNumber === selectedEmptySlotNo)
+    ) {
+      setSelectedEmptySlotNo(availableEmptySlots[0]?.slotNumber ?? null);
+    }
+  }, [
+    isTargetSlotItemLocked,
+    targetSlot,
+    targetSlotItemCode,
+    isIncomingProposalWithEmptySlots,
+    isIncomingEmptySlotItemRestricted,
+    emptySlotsByItem,
+    availableEmptySlots,
+    values.item,
+    selectedEmptySlotNo,
+    resolvedItemOptions,
+  ]);
+
   const handleItemSelection = (nextItemCode: string) => {
+    if (isTargetSlotItemLocked) return;
     updateField('item', nextItemCode);
+    const nextUpper = nextItemCode.trim().toUpperCase();
     if (isSameAcceptedProposalItemLocked) {
-      const nextUpper = nextItemCode.trim().toUpperCase();
       if (nextUpper === originItemCode) {
         setSelectedEmptySlotNo(null);
       } else {
         const slotsForTarget = emptySlotsByItem.get(nextUpper) ?? [];
         setSelectedEmptySlotNo(slotsForTarget[0]?.slotNumber ?? null);
+      }
+      return;
+    }
+    if (isIncomingProposalWithEmptySlots) {
+      const slotsForTarget = emptySlotsByItem.get(nextUpper) ?? [];
+      if (slotsForTarget.length > 0) {
+        setSelectedEmptySlotNo(slotsForTarget[0].slotNumber);
+      } else if (untypedEmptySlots.length > 0) {
+        setSelectedEmptySlotNo(untypedEmptySlots[0].slotNumber);
+      } else {
+        setSelectedEmptySlotNo(null);
       }
     }
   };
@@ -932,6 +1086,8 @@ export function KpmRegistrationForm({
       } else if (selectedProposalRecord?.status === 'locked') {
         nextErrors.proposal =
           'Proposal ini berstatus Terkunci dan tidak dapat menerima atau mengubah data KPM.';
+      } else if (isProposalQuotaFullWithoutEmpty) {
+        nextErrors.proposal = `Kuota proposal "${values.proposal}" sudah penuh (${proposalActiveKpmCount}/${proposalQuotaLimit} KPM) dan tidak memiliki Baris Kosong.`;
       }
       if (showKelurahanField && !values.kelurahan) {
         nextErrors.kelurahan = 'Pilih kelurahan domisili KPM.';
@@ -973,11 +1129,26 @@ export function KpmRegistrationForm({
     if (!values.item) {
       nextErrors.item = 'Pilih item bantuan.';
     } else if (
+      isTargetSlotItemLocked &&
+      values.item.trim().toUpperCase() !== targetSlotItemCode.trim().toUpperCase()
+    ) {
+      nextErrors.item = `Item wajib ${targetSlotItemCode} sesuai Baris Kosong #${String(targetSlot?.slotNumber ?? '').padStart(2, '0')}.`;
+    } else if (
       isSameAcceptedProposalItemLocked &&
       values.item.trim().toUpperCase() !== originItemCode &&
       !(selectedEmptySlotNo && matchingEmptySlotsForSwitch.some((s) => s.slotNumber === selectedEmptySlotNo))
     ) {
       nextErrors.item = 'Pilih baris kosong yang tersedia untuk item tujuan sesuai BAST.';
+    } else if (
+      isIncomingEmptySlotItemRestricted &&
+      !emptySlotsByItem.has(values.item.trim().toUpperCase())
+    ) {
+      nextErrors.item = `Hanya item yang memiliki Baris Kosong (${allowedIncomingEmptyItemCodes.join(', ')}) yang dapat dipilih pada proposal ini.`;
+    } else if (
+      isIncomingProposalWithEmptySlots &&
+      (!selectedEmptySlotNo || !matchingEmptySlotsForIncoming.some((s) => s.slotNumber === selectedEmptySlotNo))
+    ) {
+      nextErrors.item = 'Pilih Baris Kosong yang sesuai dengan item bantuan agar urutan & kuota proposal tidak bergeser.';
     }
     if (!values.pengelola) nextErrors.pengelola = 'Pilih atau tambahkan pengelola.';
     if (!values.dtsen) nextErrors.dtsen = 'Pilih status DTSEN.';
@@ -1066,7 +1237,11 @@ export function KpmRegistrationForm({
     };
     const resolvedTargetSlot = isStandalone
       ? null
-      : (targetSlot?.slotNumber ?? selectedEmptySlotNo ?? null);
+      : (targetSlot?.slotNumber ??
+        selectedEmptySlotNo ??
+        (isIncomingProposalWithEmptySlots
+          ? (matchingEmptySlotsForIncoming[0]?.slotNumber ?? availableEmptySlots[0]?.slotNumber ?? null)
+          : null));
 
     const leavesOldProposalSlot = Boolean(
       editingRecord &&
@@ -1488,14 +1663,34 @@ export function KpmRegistrationForm({
                       </p>
                       <p className="mt-0.5 text-[11px] text-amber-800">
                         KPM baru akan langsung menempati urutan #{String(targetSlot.slotNumber).padStart(2, '0')} di {targetSlot.proposalName}
-                        {targetSlot.item ? ` (paket barang ${targetSlot.item})` : ''} untuk menjaga penomoran SK Dinas / BAST.
+                        {targetSlotItemCode ? ` (item terkunci: ${targetSlotItemCode})` : ''} agar penomoran SK Dinas / BAST tetap tetap.
                       </p>
                     </div>
-                  ) : !editingRecord && availableEmptySlots.length > 0 ? (
-                    <div>
-                      <label htmlFor="input-empty-slot" className="block text-xs font-semibold text-slate-700">
-                        Penempatan Nomor Urut / Baris Kosong (opsional)
-                      </label>
+                  ) : isProposalQuotaFullWithoutEmpty ? (
+                    <div
+                      role="alert"
+                      className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-900"
+                    >
+                      <p className="font-bold">
+                        Kuota Proposal Sudah Penuh ({proposalActiveKpmCount}/{proposalQuotaLimit} KPM)
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-rose-800">
+                        Proposal ini tidak memiliki Baris Kosong. Kosongkan slot terlebih dahulu atau simpan KPM ini ke Database KPM.
+                      </p>
+                    </div>
+                  ) : isIncomingProposalWithEmptySlots ? (
+                    <div className="rounded-xl border border-amber-200 bg-amber-50/75 p-3 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <label
+                          htmlFor="input-empty-slot"
+                          className="block text-xs font-bold text-amber-950"
+                        >
+                          Wajib Mengisi Baris Kosong ({availableEmptySlots.length} slot tersedia)
+                        </label>
+                        <span className="font-mono text-[11px] font-semibold text-amber-800 tabular-nums">
+                          {proposalActiveKpmCount}/{proposalQuotaLimit} KPM
+                        </span>
+                      </div>
                       <select
                         id="input-empty-slot"
                         disabled={isFormReadOnly}
@@ -1507,22 +1702,37 @@ export function KpmRegistrationForm({
                             const matchedSlot = availableEmptySlots.find(
                               (s) => s.slotNumber === nextSlot
                             );
-                            if (matchedSlot?.item) {
-                              updateField('item', matchedSlot.item);
+                            const slotItemUpper = (matchedSlot?.item || '').trim().toUpperCase();
+                            if (slotItemUpper) {
+                              const canonical =
+                                resolvedItemOptions.find(
+                                  (i) => i.code.trim().toUpperCase() === slotItemUpper
+                                )?.code || slotItemUpper;
+                              updateField('item', canonical);
                             }
                           }
                         }}
-                        className="mt-1.5 min-h-[42px] w-full rounded-xl border border-amber-300 bg-amber-50/60 px-3 text-xs font-semibold text-slate-800 focus:border-teal-700 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+                        className="min-h-[42px] w-full rounded-xl border border-amber-300 bg-white px-3 text-xs font-semibold text-slate-800 focus:border-teal-700 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
                       >
-                        <option value="">Urutan Normal (Tambahkan / Ikuti Hierarki)</option>
-                        {availableEmptySlots.map((slot) => (
+                        {!selectedEmptySlotNo && (
+                          <option value="">Pilih Baris Kosong yang akan diisi...</option>
+                        )}
+                        {(matchingEmptySlotsForIncoming.length > 0
+                          ? matchingEmptySlotsForIncoming
+                          : availableEmptySlots
+                        ).map((slot) => (
                           <option key={slot.slotNumber} value={String(slot.slotNumber)}>
                             Isi Baris Kosong #{String(slot.slotNumber).padStart(2, '0')}
+                            {slot.item ? ` · Paket ${slot.item}` : ''}
                             {slot.previousKpmName ? ` (bekas ${slot.previousKpmName})` : ''}
-                            {slot.item ? ` · ${slot.item}` : ''}
                           </option>
                         ))}
                       </select>
+                      <p className="text-[11px] leading-snug text-amber-900">
+                        {isIncomingEmptySlotItemRestricted
+                          ? `Item bantuan otomatis dibatasi hanya pada paket yang memiliki Baris Kosong (${allowedIncomingEmptyItemCodes.join(', ')}) agar kuota dan nomor urut BAST tidak melebihi batas.`
+                          : 'KPM baru otomatis menempati Baris Kosong terpilih tanpa menggeser nomor urut KPM lainnya.'}
+                      </p>
                     </div>
                   ) : null}
 
@@ -2010,7 +2220,12 @@ export function KpmRegistrationForm({
                     <span className="block text-xs font-semibold text-slate-700">
                       Item Bantuan <span className="text-rose-600">*</span>
                     </span>
-                    {isSameAcceptedProposalItemLocked && (
+                    {isTargetSlotItemLocked && targetSlot ? (
+                      <span className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                        <Lock className="h-2.5 w-2.5" />
+                        Terkunci Slot #{String(targetSlot.slotNumber).padStart(2, '0')} ({targetSlotItemCode})
+                      </span>
+                    ) : isSameAcceptedProposalItemLocked ? (
                       <span
                         className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${
                           availableOtherEmptyItemCodes.length > 0
@@ -2023,7 +2238,12 @@ export function KpmRegistrationForm({
                           ? `BAST · Terbuka: ${availableOtherEmptyItemCodes.join(', ')}`
                           : 'Terkunci BAST'}
                       </span>
-                    )}
+                    ) : isIncomingEmptySlotItemRestricted ? (
+                      <span className="inline-flex items-center gap-1 rounded-md border border-teal-200 bg-teal-50 px-1.5 py-0.5 text-[10px] font-semibold text-teal-800">
+                        <Lock className="h-2.5 w-2.5" />
+                        Slot Kosong: {allowedIncomingEmptyItemCodes.join(', ')}
+                      </span>
+                    ) : null}
                   </div>
                   <button
                     type="button"
@@ -2031,7 +2251,9 @@ export function KpmRegistrationForm({
                     disabled={
                       resolvedItemOptions.length === 0 ||
                       isFormReadOnly ||
-                      (isSameAcceptedProposalItemLocked && availableOtherEmptyItemCodes.length === 0)
+                      isTargetSlotItemLocked ||
+                      (isSameAcceptedProposalItemLocked && availableOtherEmptyItemCodes.length === 0) ||
+                      (isIncomingEmptySlotItemRestricted && allowedIncomingEmptyItemCodes.length <= 1)
                     }
                     onClick={() => setIsItemModalOpen(true)}
                     className={`mt-1.5 flex min-h-[44px] w-full items-center justify-between gap-3 rounded-xl border bg-white px-3.5 text-left text-sm transition-colors hover:bg-slate-50 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-600 ${
@@ -2058,7 +2280,9 @@ export function KpmRegistrationForm({
                         </span>
                       );
                     })()}
-                    {isSameAcceptedProposalItemLocked && availableOtherEmptyItemCodes.length === 0 ? (
+                    {isTargetSlotItemLocked ||
+                    (isSameAcceptedProposalItemLocked && availableOtherEmptyItemCodes.length === 0) ||
+                    (isIncomingEmptySlotItemRestricted && allowedIncomingEmptyItemCodes.length <= 1) ? (
                       <Lock className="h-4 w-4 text-amber-600 shrink-0" />
                     ) : (
                       <ChevronDown className="h-4 w-4 text-slate-500 shrink-0" />
@@ -2074,6 +2298,22 @@ export function KpmRegistrationForm({
                       Sub-item ({values.tahun}):{' '}
                       <span className="font-medium text-slate-700">
                         {selectedPackageSubItems.join(', ')}
+                      </span>
+                    </p>
+                  )}
+                  {isTargetSlotItemLocked && targetSlot && (
+                    <p className="mt-1.5 flex items-center gap-1.5 text-[11px] text-amber-800 leading-snug">
+                      <Lock className="h-3 w-3 shrink-0 text-amber-600" />
+                      <span>
+                        Item dikunci otomatis ke paket <strong>{targetSlotItemCode}</strong> sesuai Baris Kosong #{String(targetSlot.slotNumber).padStart(2, '0')} agar nomor urut &amp; BAST tetap sinkron.
+                      </span>
+                    </p>
+                  )}
+                  {isIncomingEmptySlotItemRestricted && !isTargetSlotItemLocked && (
+                    <p className="mt-1.5 flex items-center gap-1.5 text-[11px] text-teal-800 leading-snug">
+                      <Lock className="h-3 w-3 shrink-0 text-teal-700" />
+                      <span>
+                        Item dibatasi hanya pada paket yang memiliki Baris Kosong ({allowedIncomingEmptyItemCodes.join(', ')}) di proposal ini.
                       </span>
                     </p>
                   )}
@@ -2745,39 +2985,63 @@ export function KpmRegistrationForm({
         }}
       />
 
-      {/* Pop-up Pilihan Item Bantuan (Terkunci BAST kecuali item saat ini & item dengan Baris Kosong) */}
+      {/* Pop-up Pilihan Item Bantuan (Terkunci BAST / Baris Kosong jika berlaku) */}
       <SelectionPickerModal
         isOpen={isItemModalOpen}
-        title={isSameAcceptedProposalItemLocked ? 'Pilih Item Bantuan (Sesuai BAST)' : 'Pilih Item Bantuan'}
+        title={
+          isSameAcceptedProposalItemLocked
+            ? 'Pilih Item Bantuan (Sesuai BAST)'
+            : isIncomingEmptySlotItemRestricted
+              ? 'Pilih Item Sesuai Baris Kosong'
+              : 'Pilih Item Bantuan'
+        }
         options={resolvedItemOptions.map((item): SelectionPickerOption => {
           const codeUpper = item.code.trim().toUpperCase();
           const subText = item.subItems.length > 0 ? `Sub-item: ${item.subItems.join(', ')}` : '';
-          if (!isSameAcceptedProposalItemLocked) {
+          if (isSameAcceptedProposalItemLocked) {
+            const matchingEmpty = emptySlotsByItem.get(codeUpper) ?? [];
+            const isOrigin = codeUpper === originItemCode;
+            const isAllowed = isOrigin || matchingEmpty.length > 0;
+            const emptyNums = matchingEmpty
+              .map((s) => `#${String(s.slotNumber).padStart(2, '0')}`)
+              .join(', ');
+            const statusNote = isOrigin
+              ? `Item saat ini (Slot #${String(editingOriginSlotNumber ?? '-').padStart(2, '0')})`
+              : matchingEmpty.length > 0
+                ? `Terbuka · ${matchingEmpty.length} Baris Kosong (${emptyNums})`
+                : `Tidak ada Baris Kosong ${item.code} di proposal ini`;
             return {
               value: item.code,
               codeBadge: item.code,
               label: item.name && item.name !== item.code ? item.name : item.code,
-              subtitle: subText || undefined,
+              subtitle: subText ? `${statusNote} · ${subText}` : statusNote,
+              disabled: !isAllowed,
+              disabledBadge: !isAllowed ? 'Terkunci BAST' : undefined,
             };
           }
-          const matchingEmpty = emptySlotsByItem.get(codeUpper) ?? [];
-          const isOrigin = codeUpper === originItemCode;
-          const isAllowed = isOrigin || matchingEmpty.length > 0;
-          const emptyNums = matchingEmpty
-            .map((s) => `#${String(s.slotNumber).padStart(2, '0')}`)
-            .join(', ');
-          const statusNote = isOrigin
-            ? `Item saat ini (Slot #${String(editingOriginSlotNumber ?? '-').padStart(2, '0')})`
-            : matchingEmpty.length > 0
-              ? `Terbuka · ${matchingEmpty.length} Baris Kosong (${emptyNums})`
+          if (isIncomingEmptySlotItemRestricted) {
+            const matchingEmpty = emptySlotsByItem.get(codeUpper) ?? [];
+            const isAllowed = matchingEmpty.length > 0;
+            const emptyNums = matchingEmpty
+              .map((s) => `#${String(s.slotNumber).padStart(2, '0')}`)
+              .join(', ');
+            const statusNote = isAllowed
+              ? `Tersedia · Baris Kosong ${emptyNums}`
               : `Tidak ada Baris Kosong ${item.code} di proposal ini`;
+            return {
+              value: item.code,
+              codeBadge: item.code,
+              label: item.name && item.name !== item.code ? item.name : item.code,
+              subtitle: subText ? `${statusNote} · ${subText}` : statusNote,
+              disabled: !isAllowed,
+              disabledBadge: !isAllowed ? 'Tidak ada Slot' : undefined,
+            };
+          }
           return {
             value: item.code,
             codeBadge: item.code,
             label: item.name && item.name !== item.code ? item.name : item.code,
-            subtitle: subText ? `${statusNote} · ${subText}` : statusNote,
-            disabled: !isAllowed,
-            disabledBadge: !isAllowed ? 'Terkunci BAST' : undefined,
+            subtitle: subText || undefined,
           };
         })}
         selectedValue={values.item}

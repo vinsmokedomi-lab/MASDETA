@@ -8939,14 +8939,14 @@ export async function exportProposalPhotoLpjPdf({
 
 // ============================================================================
 // LAPORAN DOKUMENTASI FOTO RESMI (F4 PORTRAIT 215 x 330 mm)
-// Margin: Atas 10mm, Bawah 10mm, Kanan 15mm, Kiri 20mm (Frame: 180 x 310 mm)
+// Margin: Atas 15mm, Bawah 15mm, Kanan 15mm, Kiri 20mm (Frame: 180 x 300 mm)
 // ============================================================================
 
 export const LAPORAN_F4_PORTRAIT_WIDTH_MM = 215;
 export const LAPORAN_F4_PORTRAIT_HEIGHT_MM = 330;
 export const LAPORAN_F4_PORTRAIT_MARGINS_MM = {
-  top: 10,
-  bottom: 10,
+  top: 15,
+  bottom: 15,
   right: 15,
   left: 20,
 } as const;
@@ -9018,22 +9018,47 @@ export function resolveDefaultLaporanLocationMeta(
     proposal.tahun,
     wilayahList
   );
-  const lokasi = (proposal.namaProposal || dom.kelurahan || dom.kecamatan || '-').trim();
+  const rawTitle = (proposal.namaProposal || dom.kelurahan || dom.kecamatan || '-').trim();
 
-  const rawKec = (dom.kecamatan || proposal.kecamatan || '')
+  const rawKecName = (dom.kecamatan || proposal.kecamatan || '')
     .trim()
     .replace(/^kecamatan\s+/i, '')
     .replace(/^kec\.?\s+/i, '')
     .trim();
   const rawKabKota = (dom.kabKota || proposal.kabKota || 'Kota Pontianak').trim();
-  const cleanKota = /^kota\s+/i.test(rawKabKota)
-    ? rawKabKota.replace(/^kota\s+/i, '').trim()
-    : rawKabKota;
 
-  const kecamatanKota = [rawKec, cleanKota].filter(Boolean).join(' / ') || 'PONTIANAK';
+  const kecLabel = rawKecName ? `KECAMATAN ${rawKecName.toUpperCase()}` : '';
+  const kotaLabel = (() => {
+    const clean = rawKabKota.toUpperCase();
+    if (!clean) return 'KOTA PONTIANAK';
+    if (/^(KOTA|KAB\.?|KABUPATEN)\s+/i.test(clean)) return clean;
+    return `KOTA ${clean}`;
+  })();
+
+  const hasJalan =
+    Boolean(proposal.jalan?.trim()) ||
+    /\b(jl\.?|jalan|gg\.?|gang)\b/i.test(rawTitle);
+  const hasKelurahan =
+    Boolean(proposal.kelurahan?.trim()) ||
+    /\b(kelurahan|kel\.?|desa)\b/i.test(rawTitle) ||
+    (!(/\bkecamatan\b/i.test(rawTitle)) && Boolean(dom.kelurahan?.trim()));
+
+  // Aturan Lokasi & Kecamatan / Kota:
+  // 1. Judul hanya Kelurahan           -> KECAMATAN <X>\nKOTA <Y>
+  // 2. Judul Jalan + Kelurahan         -> KECAMATAN <X>
+  // 3. Judul hanya Kecamatan           -> KOTA <Y>
+  // 4. Judul Jalan + Kecamatan         -> KOTA <Y>
+  let kecamatanKota: string;
+  if (hasKelurahan && !hasJalan) {
+    kecamatanKota = [kecLabel, kotaLabel].filter(Boolean).join('\n') || kotaLabel;
+  } else if (hasKelurahan && hasJalan) {
+    kecamatanKota = kecLabel || kotaLabel;
+  } else {
+    kecamatanKota = kotaLabel;
+  }
 
   return {
-    lokasi: lokasi.toUpperCase(),
+    lokasi: rawTitle.toUpperCase(),
     kecamatanKota: kecamatanKota.toUpperCase(),
   };
 }
@@ -9282,15 +9307,15 @@ export async function exportLaporanDokumentasiPortraitPdf({
 
   const pageW = LAPORAN_F4_PORTRAIT_WIDTH_MM; // 215 mm
   const pageH = LAPORAN_F4_PORTRAIT_HEIGHT_MM; // 330 mm
-  const mTop = LAPORAN_F4_PORTRAIT_MARGINS_MM.top; // 10 mm (1 cm)
-  const mBottom = LAPORAN_F4_PORTRAIT_MARGINS_MM.bottom; // 10 mm (1 cm)
+  const mTop = LAPORAN_F4_PORTRAIT_MARGINS_MM.top; // 15 mm (1.5 cm)
+  const mBottom = LAPORAN_F4_PORTRAIT_MARGINS_MM.bottom; // 15 mm (1.5 cm)
   const mRight = LAPORAN_F4_PORTRAIT_MARGINS_MM.right; // 15 mm (1.5 cm)
   const mLeft = LAPORAN_F4_PORTRAIT_MARGINS_MM.left; // 20 mm (2 cm)
 
   const frameX = mLeft; // 20 mm
-  const frameY = mTop; // 10 mm
+  const frameY = mTop; // 15 mm
   const frameW = pageW - mLeft - mRight; // 180 mm
-  const frameH = pageH - mTop - mBottom; // 310 mm
+  const frameH = pageH - mTop - mBottom; // 300 mm
 
   const kopH = 30; // 30 mm
   const metaRow1H = 7.5;
@@ -9298,13 +9323,13 @@ export async function exportLaporanDokumentasiPortraitPdf({
   const metaRow3H = 7.5;
   const metaRow4H = 10.5;
   const metaH = metaRow1H + metaRow2H + metaRow3H + metaRow4H; // 36 mm
-  const gridH = frameH - kopH - metaH; // 244 mm
+  const gridH = frameH - kopH - metaH; // 234 mm
   const cellW = frameW / 2; // 90 mm
-  const cellH = gridH / 2; // 122 mm
+  const cellH = gridH / 2; // 117 mm
 
-  const gridTopY = frameY + kopH; // 40 mm
+  const gridTopY = frameY + kopH; // 45 mm
   const gridMidY = gridTopY + cellH; // 162 mm
-  const metaTopY = gridTopY + gridH; // 284 mm
+  const metaTopY = gridTopY + gridH; // 279 mm
   const midX = frameX + cellW; // 110 mm
   const tahunMidX = midX + cellW / 2; // 155 mm
 
@@ -9349,12 +9374,21 @@ export async function exportLaporanDokumentasiPortraitPdf({
     doc.setFont('helvetica', fontStyle);
     doc.setFontSize(fontSize);
     doc.setTextColor(0, 0, 0);
-    const wrapped = (doc.splitTextToSize(text || '-', maxW) as string[]).slice(0, 2);
+    const rawLines = (text || '-')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const wrapped: string[] = [];
+    for (const part of rawLines.length > 0 ? rawLines : ['-']) {
+      const splitPart = doc.splitTextToSize(part, maxW) as string[];
+      wrapped.push(...splitPart);
+    }
+    const finalLines = wrapped.slice(0, 2);
     const lineHeight = fontSize * 0.42;
-    const totalTextH = wrapped.length * lineHeight;
+    const totalTextH = finalLines.length * lineHeight;
     const startBaselineY =
       boxTopY + (boxH - totalTextH) / 2 + fontSize * 0.34;
-    wrapped.forEach((line, idx) => {
+    finalLines.forEach((line, idx) => {
       doc.text(line, centerX, startBaselineY + idx * lineHeight, { align: 'center' });
     });
   };

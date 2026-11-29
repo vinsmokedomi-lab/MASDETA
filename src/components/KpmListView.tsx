@@ -282,8 +282,16 @@ export function KpmListView({
 
   const yearBaseRecords = useMemo(() => {
     return records.filter((rec) => {
-      if (selectedYear !== 'all' && rec.tahun !== selectedYear) return false;
-      if (proposalFilter !== 'all' && rec.proposal !== proposalFilter) return false;
+      if (proposalFilter !== 'all') {
+        if (selectedYear !== 'all' && rec.tahun !== selectedYear) return false;
+        return rec.proposal === proposalFilter;
+      }
+      // Halaman induk KPM memuat Diterima (sesuai tahun) + Database KPM & Arsip Ditolak (standalone tanpa tahun)
+      // agar pencarian global & tab Menunggu / Ditolak menemukan seluruh data.
+      if (selectedYear !== 'all') {
+        const isStandalone = rec.validasi !== 'accepted' && !(rec.tahun || '').trim();
+        if (!isStandalone && rec.tahun !== selectedYear) return false;
+      }
       return true;
     });
   }, [records, selectedYear, proposalFilter]);
@@ -422,6 +430,7 @@ export function KpmListView({
         rec.proposal.toLowerCase().includes(q) ||
         kel.includes(q) ||
         (rec.kecamatan && rec.kecamatan.toLowerCase().includes(q)) ||
+        rec.item.toLowerCase().includes(q) ||
         rec.pekerjaan.toLowerCase().includes(q) ||
         rec.alamat.toLowerCase().includes(q) ||
         rec.registerCode.toLowerCase().includes(q) ||
@@ -502,7 +511,9 @@ export function KpmListView({
       !bulkMode
   );
 
-  // Aktifkan server-side pagination `.range(start, end)` (40 data/halaman) saat online & tidak dalam mode slot proposal
+  // Aktifkan server-side pagination hanya saat browsing Diterima tanpa pencarian;
+  // saat pencarian atau tab Semua/Menunggu/Ditolak aktif, gunakan filter in-memory agar
+  // data Diterima (bertahun) + Database KPM & Arsip Ditolak (standalone tanpa tahun) selalu terindeks lengkap.
   const canUseServerPagination = Boolean(
     (isSupabaseOnline ?? (isSupabaseConfigured && !isOffline)) &&
       !isOffline &&
@@ -510,7 +521,9 @@ export function KpmListView({
       !bulkMode &&
       proposalFilter === 'all' &&
       rtRwFilter === 'all' &&
-      sortBy === 'absen'
+      sortBy === 'absen' &&
+      !debouncedQuery.trim() &&
+      statusFilter === 'accepted'
   );
 
   useEffect(() => {

@@ -580,7 +580,7 @@ export function MenuLaporanView({
                 </div>
 
                 <p className="mt-1 text-xs text-slate-500 tabular-nums">
-                  F4 Portrait (215 × 330 mm) · Margin Atas/Bawah 1 cm · Kanan 1,5 cm · Kiri 2 cm
+                  F4 Portrait (215 × 330 mm) · Margin Atas/Bawah 1,5 cm · Kanan 1,5 cm · Kiri 2 cm
                 </p>
 
                 <div className="mt-4 space-y-3.5">
@@ -602,7 +602,7 @@ export function MenuLaporanView({
                         htmlFor="laporan-lokasi"
                         className="block text-xs font-semibold text-slate-700"
                       >
-                        Lokasi (Tabel Bawah)
+                        Lokasi (Judul Proposal)
                       </label>
                       <input
                         id="laporan-lokasi"
@@ -619,12 +619,13 @@ export function MenuLaporanView({
                       >
                         Kecamatan / Kota
                       </label>
-                      <input
+                      <textarea
                         id="laporan-keckota"
-                        type="text"
+                        rows={2}
                         value={kecKotaOverride}
                         onChange={(e) => setKecKotaOverride(e.target.value)}
-                        className="mt-1.5 min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 text-xs font-medium uppercase text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                        placeholder="KECAMATAN ...\nKOTA PONTIANAK"
+                        className="mt-1.5 w-full resize-none rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-medium uppercase leading-snug text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
                       />
                     </div>
                   </div>
@@ -711,10 +712,10 @@ export function MenuLaporanView({
                 >
                   <div>
                     <h2 className="text-sm font-bold text-slate-900">
-                      03. Album Foto Intermezzo Proposal
+                      03. Album Foto Proposal
                     </h2>
                     <p className="mt-0.5 text-xs text-slate-500">
-                      Tersinkron otomatis dengan Edit Proposal · Hal. 1, Hal. 2 &amp; Penutup
+                      Simbolis, Barang &amp; Penutup masuk Laporan F4 · Reses &amp; Lainnya arsip terpisah
                     </p>
                   </div>
                   {albumExpanded ? (
@@ -1086,12 +1087,12 @@ export function MenuLaporanView({
                     ) : (
                       <div className="mx-auto max-w-[580px]">
                         {/* Lembar Kertas F4 Proporsional (215x330 mm) dengan Margin Asli:
-                            Atas/Bawah 10/330 = 3.03% | Kanan 15/215 = 6.98% | Kiri 20/215 = 9.30% */}
-                        <div className="aspect-[215/330] w-full bg-white shadow-md ring-1 ring-slate-300 pt-[3.03%] pb-[3.03%] pr-[6.98%] pl-[9.30%]">
-                          {/* Bingkai Tabel Hitam Luar (180 x 310 mm) */}
+                            Atas/Bawah 15/330 = 4.55% | Kanan 15/215 = 6.98% | Kiri 20/215 = 9.30% */}
+                        <div className="aspect-[215/330] w-full bg-white shadow-md ring-1 ring-slate-300 pt-[4.55%] pb-[4.55%] pr-[6.98%] pl-[9.30%]">
+                          {/* Bingkai Tabel Hitam Luar (180 x 300 mm) */}
                           <div className="flex h-full w-full flex-col border border-black bg-white text-black">
-                            {/* Baris Kop (30/310 = 9.68%) */}
-                            <div className="flex h-[9.68%] shrink-0 items-center border-b border-black px-2 py-1">
+                            {/* Baris Kop (30/300 = 10%) */}
+                            <div className="flex h-[10%] shrink-0 items-center border-b border-black px-2 py-1">
                               <div className="flex h-full w-[14%] shrink-0 items-center justify-center">
                                 {kopConfig.logoUrl ? (
                                   <img
@@ -1118,8 +1119,8 @@ export function MenuLaporanView({
                               </div>
                             </div>
 
-                            {/* Grid Foto 2x2 (244/310 = 78.71%) */}
-                            <div className="grid h-[78.71%] w-full grid-cols-2 grid-rows-2">
+                            {/* Grid Foto 2x2 (234/300 = 78%) */}
+                            <div className="grid h-[78%] w-full grid-cols-2 grid-rows-2">
                               {activePreviewPage.cells.map((cell, idx) => {
                                 const borderClasses = [
                                   idx % 2 === 0 ? 'border-r border-black' : '',
@@ -1213,8 +1214,8 @@ export function MenuLaporanView({
                               })}
                             </div>
 
-                            {/* Tabel Metadata Bawah (36/310 = 11.61%) */}
-                            <div className="grid h-[11.61%] w-full shrink-0 grid-rows-[21%_29%_21%_29%] border-t border-black text-center leading-tight">
+                            {/* Tabel Metadata Bawah (36/300 = 12%) */}
+                            <div className="grid h-[12%] w-full shrink-0 grid-rows-[21%_29%_21%_29%] border-t border-black text-center leading-tight">
                               {/* Row 1: PROGRAM | LOKASI */}
                               <div className="grid grid-cols-2 border-b border-black text-[6.5px] font-bold sm:text-[8.5px]">
                                 <div className="flex items-center justify-center border-r border-black px-1">
@@ -1255,7 +1256,7 @@ export function MenuLaporanView({
                               {/* Row 4: Value KECAMATAN / KOTA | TAHUN | HALAMAN */}
                               <div className="grid grid-cols-4 text-[6.5px] uppercase sm:text-[8.5px]">
                                 <div className="col-span-2 flex items-center justify-center border-r border-black px-1.5">
-                                  <span className="line-clamp-2">
+                                  <span className="line-clamp-2 whitespace-pre-line leading-tight">
                                     {kecKotaOverride.trim() || defaultLocationMeta.kecamatanKota}
                                   </span>
                                 </div>

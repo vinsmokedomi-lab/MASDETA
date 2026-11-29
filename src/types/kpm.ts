@@ -765,12 +765,16 @@ export interface ProposalReportAlbum {
   page1Photos: ProposalReportAlbumPhoto[];
   page2Photos: ProposalReportAlbumPhoto[];
   closingPhotos: ProposalReportAlbumPhoto[];
+  resesPhotos?: ProposalReportAlbumPhoto[];
+  otherPhotos?: ProposalReportAlbumPhoto[];
 }
 
 export const DEFAULT_PROPOSAL_REPORT_ALBUM: ProposalReportAlbum = {
   page1Photos: [],
   page2Photos: [],
   closingPhotos: [],
+  resesPhotos: [],
+  otherPhotos: [],
 };
 
 export interface ProposalReportMetaEntry {

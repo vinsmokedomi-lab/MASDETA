@@ -1105,6 +1105,7 @@ export default function App() {
   const kpmBastMapRef = useRef<Record<string, KpmBastInfo>>(kpmBastMap);
   const kpmAttendanceMapRef = useRef<Record<string, KpmAttendanceInfo>>(kpmAttendanceMap);
   const proposalSlotMapRef = useRef<ProposalSlotMap>(proposalSlotMap);
+  const lastSlotMapWriteAtRef = useRef<number>(0);
   const rawProposalSlotMapRef = useRef<ProposalSlotMap>(proposalSlotMap);
   const loadAppStateSlicesRef = useRef<(options?: { forceRefresh?: boolean }) => Promise<void>>(async () => {});
   const currentUserAliasesRef = useRef<Record<string, string>>({});
@@ -2083,18 +2084,25 @@ export default function App() {
       nextSlotMap: ProposalSlotMap,
       recordsOverride?: KpmRecord[],
       proposalsOverride?: ProposalRecord[]
-    ) => {
+    ): Promise<boolean> => {
       const refRecords = recordsOverride ?? latestDataRef.current.records;
       const refProposals = proposalsOverride ?? proposalsRef.current;
       const cleanSlotMap =
         refRecords.length > 0
           ? sanitizeProposalSlotMap(nextSlotMap, refRecords, refProposals)
           : nextSlotMap;
-      lastLocalSyncAtRef.current = Date.now();
+      const nowMs = Date.now();
+      lastLocalSyncAtRef.current = nowMs;
+      lastSlotMapWriteAtRef.current = nowMs;
       rawProposalSlotMapRef.current = cleanSlotMap;
       proposalSlotMapRef.current = cleanSlotMap;
       setProposalSlotMap(cleanSlotMap);
-      void saveAppStateSlice('masdeta_proposal_slots_v1', cleanSlotMap);
+      return saveAppStateSlice('masdeta_proposal_slots_v1', cleanSlotMap)
+        .then(() => {
+          lastSlotMapWriteAtRef.current = Date.now();
+          return true;
+        })
+        .catch(() => false);
     },
     []
   );
@@ -2157,20 +2165,28 @@ export default function App() {
           !Array.isArray(fetchedAttendanceMap)
             ? fetchedAttendanceMap
             : {};
-        const rawSlotMap: ProposalSlotMap =
-          fetchedSlotMap && typeof fetchedSlotMap === 'object' && !Array.isArray(fetchedSlotMap)
+        const isRecentLocalSlotWrite =
+          !forceRefresh && Date.now() - lastSlotMapWriteAtRef.current < 8000;
+        const rawSlotMap: ProposalSlotMap = isRecentLocalSlotWrite
+          ? rawProposalSlotMapRef.current
+          : fetchedSlotMap && typeof fetchedSlotMap === 'object' && !Array.isArray(fetchedSlotMap)
             ? fetchedSlotMap
             : {};
-        rawProposalSlotMapRef.current = rawSlotMap;
-        const safeSlotMap: ProposalSlotMap =
-          hasAppliedRemoteRef.current &&
-          !isManualRefreshingRef.current &&
-          latestDataRef.current.records.length > 0
+        if (!isRecentLocalSlotWrite) {
+          rawProposalSlotMapRef.current = rawSlotMap;
+        }
+        const safeSlotMap: ProposalSlotMap = isRecentLocalSlotWrite
+          ? proposalSlotMapRef.current
+          : hasAppliedRemoteRef.current &&
+              !isManualRefreshingRef.current &&
+              latestDataRef.current.records.length > 0
             ? sanitizeProposalSlotMap(rawSlotMap, latestDataRef.current.records, proposalsRef.current)
             : rawSlotMap;
         kpmBastMapRef.current = safeBastMap;
         kpmAttendanceMapRef.current = safeAttendanceMap;
-        proposalSlotMapRef.current = safeSlotMap;
+        if (!isRecentLocalSlotWrite) {
+          proposalSlotMapRef.current = safeSlotMap;
+        }
         setSchedules(Array.isArray(fetchedSchedules) ? fetchedSchedules : []);
         if (fetchedScheduleBooksState && typeof fetchedScheduleBooksState === 'object') {
           const nextBooks =
@@ -2247,7 +2263,9 @@ export default function App() {
         );
         setKpmBastMap(safeBastMap);
         setKpmAttendanceMap(safeAttendanceMap);
-        setProposalSlotMap(safeSlotMap);
+        if (!isRecentLocalSlotWrite) {
+          setProposalSlotMap(safeSlotMap);
+        }
 
         const normalizedProposalBastMap: ProposalBastMap = {};
         let anyProposalBastUpgraded = false;
@@ -5114,13 +5132,13 @@ export default function App() {
           : r
       );
 
+      latestDataRef.current.records = finalEditedRecords;
       if (nextSlotMap !== proposalSlotMapRef.current) {
-        persistProposalSlotMap(nextSlotMap, finalEditedRecords);
+        await persistProposalSlotMap(nextSlotMap, finalEditedRecords);
       }
       if (editChangeLogs.length > 0) {
         appendProposalChangeLogs(editChangeLogs);
       }
-      latestDataRef.current.records = finalEditedRecords;
       setKpmAuditLogs(nextAuditLogs);
       setProposalHistory(nextProposalHistory);
       setRecords(finalEditedRecords);
@@ -5165,7 +5183,31 @@ export default function App() {
       updatedAt: now,
     };
 
-    const effectiveTargetSlot = targetSlotNumber ?? targetKpmFormSlot?.slotNumber ?? null;
+    let effectiveTargetSlot = targetSlotNumber ?? targetKpmFormSlot?.slotNumber ?? null;
+    if (
+      !effectiveTargetSlot &&
+      normalizedValues.validasi === 'accepted' &&
+      normalizedValues.proposal?.trim()
+    ) {
+      const { state: existingPropSlotState } = resolveProposalSlotStateForGroup(
+        proposalSlotMapRef.current,
+        normalizedValues.proposalId,
+        normalizedValues.proposal,
+        normalizedValues.tahun,
+        proposals
+      );
+      if (existingPropSlotState && existingPropSlotState.emptySlots.length > 0) {
+        const sortedEmpty = [...existingPropSlotState.emptySlots].sort(
+          (a, b) => a.slotNumber - b.slotNumber
+        );
+        const itemUpper = (normalizedValues.item || '').trim().toUpperCase();
+        const matchingItemEmpty = itemUpper
+          ? sortedEmpty.find((es) => (es.item || '').trim().toUpperCase() === itemUpper)
+          : undefined;
+        const untypedEmpty = sortedEmpty.find((es) => !(es.item || '').trim());
+        effectiveTargetSlot = matchingItemEmpty?.slotNumber ?? untypedEmpty?.slotNumber ?? null;
+      }
+    }
     const baseNewList = [rawNewRecord, ...records];
     const nextSlotMap =
       normalizedValues.validasi === 'accepted' && normalizedValues.proposal?.trim()
@@ -5345,6 +5387,10 @@ export default function App() {
         : r
     );
 
+    if (nextSlotMap !== proposalSlotMapRef.current) {
+      lastLocalSyncAtRef.current = Date.now();
+      lastSlotMapWriteAtRef.current = Date.now();
+    }
     const ok = supabaseReadyRef.current
       ? await runSupabaseMutation(
           () =>
@@ -5413,8 +5459,9 @@ export default function App() {
     }
 
     const slotMapBeforePersist = proposalSlotMapRef.current;
+    latestDataRef.current.records = finalNewRecordsList;
     if (nextSlotMap !== slotMapBeforePersist) {
-      persistProposalSlotMap(nextSlotMap, finalNewRecordsList, proposals);
+      await persistProposalSlotMap(nextSlotMap, finalNewRecordsList, proposals);
     }
     if (effectiveTargetSlot && matchingProposal) {
       const { state: prevTargetSlotState } = resolveProposalSlotStateForGroup(
@@ -11071,7 +11118,8 @@ export default function App() {
         );
     if (!ok) return;
 
-    persistProposalSlotMap(nextSlotMap, nextRecords);
+    latestDataRef.current.records = nextRecords;
+    await persistProposalSlotMap(nextSlotMap, nextRecords);
     const oldKpmRef = matchedEmptySlot?.previousKpmId
       ? records.find((r) => r.id === matchedEmptySlot.previousKpmId)
       : undefined;
@@ -13069,6 +13117,8 @@ export default function App() {
               pejabatList={pejabatList}
               proposalBastMap={proposalBastMap}
               onSaveProposalBastConfig={handleSaveProposalBastConfig}
+              reportMeta={proposalReportMetaMap[activeProposal.id]}
+              onSaveProposalReportMeta={handleSaveProposalReportMeta}
               canAdd={hasPermission('add')}
               canUpdate={hasPermission('update')}
               onBack={() => {
@@ -13256,6 +13306,8 @@ export default function App() {
             records={records}
             proposals={proposals}
             items={items}
+            proposalSlotMap={proposalSlotMap}
+            proposalReportMetaMap={proposalReportMetaMap}
             pendingUsersCount={currentUser.role === 'SuperAdmin' ? pendingUsersCount : 0}
             duplicateNikCount={duplicateNikCount}
             appNotifications={appNotifications}

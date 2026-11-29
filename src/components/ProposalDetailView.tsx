@@ -56,6 +56,7 @@ import {
   ProposalDocuments,
   ProposalKpmHistoryEntry,
   ProposalRecord,
+  ProposalReportMetaEntry,
   ProposalSlotMap,
   ReportTemplateConfig,
   ScheduleBook,
@@ -105,6 +106,10 @@ import {
   HistoryKpmReasonModal,
   resolveReasonPreviewForHistoryEntry,
 } from './HistoryKpmReasonModal';
+import {
+  ProposalIntermezzoAlbumEditor,
+  normalizeProposalReportAlbum,
+} from './ProposalIntermezzoAlbumEditor';
 import { isNativeAppPlatform, useIsDesktopWeb } from '../utils/platform';
 import { useOfflineStatus } from '../contexts/OfflineContext';
 
@@ -126,6 +131,11 @@ interface ProposalDetailViewProps {
   onSaveProposalBastConfig?: (
     proposalId: string,
     config: Partial<BastTemplateConfig> | null
+  ) => void;
+  reportMeta?: ProposalReportMetaEntry;
+  onSaveProposalReportMeta?: (
+    proposalId: string,
+    patch: Partial<ProposalReportMetaEntry>
   ) => void;
   historyEntries: ProposalKpmHistoryEntry[];
   canAdd?: boolean;
@@ -201,6 +211,8 @@ export function ProposalDetailView({
   pejabatList = DEFAULT_PEJABAT_LIST,
   proposalBastMap = {},
   onSaveProposalBastConfig,
+  reportMeta,
+  onSaveProposalReportMeta,
   historyEntries,
   canAdd = true,
   canUpdate = true,
@@ -332,6 +344,7 @@ export function ProposalDetailView({
     subItem: false,
     pengelola: false,
     pekerjaan: false,
+    albumFoto: false,
     rekapPergantian: false,
     rekamJejak: false,
   });
@@ -3280,6 +3293,70 @@ export function ProposalDetailView({
             </div>
           )}
         </section>
+
+        {/* Album Foto Proposal (Simbolis, Barang, Penutup + Arsip Foto Reses & Lainnya) */}
+        {(() => {
+          const normalizedPropAlbum = normalizeProposalReportAlbum(reportMeta?.album);
+          const reportCount =
+            normalizedPropAlbum.page1Photos.length +
+            normalizedPropAlbum.page2Photos.length +
+            normalizedPropAlbum.closingPhotos.length;
+          const resesCount = normalizedPropAlbum.resesPhotos?.length || 0;
+          const otherCount = normalizedPropAlbum.otherPhotos?.length || 0;
+          const totalAlbumCount = reportCount + resesCount + otherCount;
+          const canEditPropAlbum = Boolean(
+            canUpdate && onSaveProposalReportMeta && !isOffline
+          );
+          return (
+            <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+              <button
+                type="button"
+                aria-expanded={expandedSections.albumFoto}
+                onClick={() => toggleBreakdownSection('albumFoto')}
+                className={`flex w-full items-center justify-between gap-2 px-4 py-3 text-left transition-colors hover:bg-slate-50/80 ${
+                  expandedSections.albumFoto ? 'border-b border-slate-100' : ''
+                }`}
+              >
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <Images className="h-4 w-4 shrink-0 text-teal-700" />
+                  <h2 className="text-sm font-bold text-slate-900">Album Foto Proposal</h2>
+                  <span className="text-xs font-medium text-slate-500 tabular-nums">
+                    · {totalAlbumCount} Foto
+                  </span>
+                </div>
+                <ChevronDown
+                  className={`h-4 w-4 shrink-0 text-slate-500 transition-transform duration-200 ${
+                    expandedSections.albumFoto ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {!expandedSections.albumFoto && (
+                <div className="border-t border-slate-100 px-4 py-2.5 text-[11px] text-slate-500 tabular-nums">
+                  Simbolis <strong className="text-slate-700">{normalizedPropAlbum.page1Photos.length}/4</strong>
+                  {' · '}Barang <strong className="text-slate-700">{normalizedPropAlbum.page2Photos.length}/4</strong>
+                  {' · '}Penutup <strong className="text-slate-700">{normalizedPropAlbum.closingPhotos.length}/4</strong>
+                  {' · '}Reses <strong className="text-slate-700">{resesCount}</strong>
+                  {' · '}Lainnya <strong className="text-slate-700">{otherCount}</strong>
+                </div>
+              )}
+
+              {expandedSections.albumFoto && (
+                <div className="p-4">
+                  <ProposalIntermezzoAlbumEditor
+                    album={normalizedPropAlbum}
+                    compact
+                    disabled={!canEditPropAlbum}
+                    onChange={(nextAlbum) => {
+                      onSaveProposalReportMeta?.(proposal.id, { album: nextAlbum });
+                    }}
+                    onPreviewDocument={(file, title) => onPreviewDocument?.(file, title)}
+                  />
+                </div>
+              )}
+            </section>
+          );
+        })()}
 
         {/* Paling Bawah: Rekam Jejak (Collapsible, default collapsed + Lihat selengkapnya) */}
         <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
