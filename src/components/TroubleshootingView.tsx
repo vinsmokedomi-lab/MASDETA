@@ -67,7 +67,11 @@ import {
 } from '../utils/imageProcessor';
 import { useIsDesktopWeb } from '../utils/platform';
 import { useOfflineStatus } from '../contexts/OfflineContext';
-import { TroubleshootingExcludePanel } from './TroubleshootingExcludePanel';
+import {
+  ExcludeApplyResult,
+  ExcludeApplyTarget,
+  TroubleshootingExcludePanel,
+} from './TroubleshootingExcludePanel';
 
 interface TroubleshootingViewProps {
   records: KpmRecord[];
@@ -86,6 +90,10 @@ interface TroubleshootingViewProps {
     snapshot?: TroubleshootingReconcileSnapshot;
     error?: string;
   }>;
+  onApplyExcludeToArsip?: (params: {
+    targets: ExcludeApplyTarget[];
+    goToProposalId?: string | null;
+  }) => Promise<ExcludeApplyResult>;
   onOpenProposalDetail?: (proposalId: string) => void;
   onBack: () => void;
 }
@@ -228,6 +236,7 @@ export function TroubleshootingView({
   reportTemplate,
   canUpdate = true,
   onApplyReconciliation,
+  onApplyExcludeToArsip,
   onOpenProposalDetail,
   onBack,
 }: TroubleshootingViewProps) {
@@ -1214,7 +1223,7 @@ export function TroubleshootingView({
                 </h1>
                 <p className="mt-0.5 truncate text-xs text-slate-500">
                   {activeToolMode === 'exclude'
-                    ? 'Verifikasi akurat daftar Exclude, Judi Online & Keterangan Bansos dari Dinas (100% tanpa AI)'
+                    ? 'Audit daftar Exclude, Judi Online & Keterangan Bansos Dinas terhadap Proposal'
                     : 'Penyelarasan otomatis urutan KPM Proposal terhadap kuota resmi BAST Dinas'}
                 </p>
               </div>
@@ -1312,9 +1321,6 @@ export function TroubleshootingView({
                 >
                   Pilihan 2
                 </span>
-                <span className="rounded-md border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
-                  100% Tanpa AI
-                </span>
                 {activeToolMode === 'exclude' && (
                   <span className="rounded-md bg-rose-700 px-1.5 py-0.5 text-[10px] font-bold text-white">
                     Aktif
@@ -1325,8 +1331,8 @@ export function TroubleshootingView({
                 Cek Exclude (Judol &amp; Status Bansos)
               </p>
               <p className="mt-0.5 text-xs leading-relaxed text-slate-600">
-                Baca file PDF/Excel Dinas secara presisi anti-geser untuk cek status Judi Online,
-                Peruntukan, Listrik &gt; 2200, Burekol, dan audit silang MASDETA
+                Cek pemain Judi Online &amp; Exclude Dinas yang masuk ke Proposal, lalu pindahkan ke
+                Arsip Ditolak
               </p>
             </div>
           </button>
@@ -1339,6 +1345,8 @@ export function TroubleshootingView({
             items={items}
             wilayahList={wilayahList}
             proposalSlotMap={proposalSlotMap}
+            canUpdate={canUpdate}
+            onApplyExcludeToArsip={onApplyExcludeToArsip}
             onOpenProposalDetail={onOpenProposalDetail}
           />
         ) : (
@@ -1542,17 +1550,27 @@ export function TroubleshootingView({
                     {selectedProposalOption ? (
                       <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 text-xs">
                         <span className="font-medium text-slate-600">
-                          Total KPM berstatus Diterima:
+                          Total KPM Diterima:{' '}
+                          <strong
+                            className={`tabular-nums ${
+                              selectedProposalOption.kpmCount > 0
+                                ? 'text-teal-700'
+                                : 'text-rose-600'
+                            }`}
+                          >
+                            {selectedProposalOption.kpmCount} KPM
+                          </strong>
                         </span>
-                        <span
-                          className={`font-bold tabular-nums ${
-                            selectedProposalOption.kpmCount > 0
-                              ? 'text-teal-700'
-                              : 'text-rose-600'
-                          }`}
-                        >
-                          {selectedProposalOption.kpmCount} KPM
-                        </span>
+                        {onOpenProposalDetail && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenProposalDetail(selectedProposalOption.proposal.id)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-teal-200 bg-teal-50 px-2.5 py-1 text-[11px] font-bold text-teal-800 transition-colors hover:bg-teal-100"
+                          >
+                            <span>Buka Proposal</span>
+                            <ArrowRight className="h-3 w-3" />
+                          </button>
+                        )}
                       </div>
                     ) : (
                       <p className="mt-3 text-[11px] text-slate-500">
@@ -1727,6 +1745,23 @@ export function TroubleshootingView({
                   )}
                   <span>{exportingPdf ? 'Menyusun PDF...' : 'Download PDF Hasil'}</span>
                 </button>
+
+                {proposalMode === 'database' &&
+                  (analyzedProposalRecord || selectedProposalOption) &&
+                  onOpenProposalDetail && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenProposalDetail(
+                          analyzedProposalRecord?.id || selectedProposalOption!.proposal.id
+                        )
+                      }
+                      className="inline-flex min-h-[40px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-teal-200 bg-teal-50 px-3.5 text-xs font-bold text-teal-800 transition-colors hover:bg-teal-100"
+                    >
+                      <span>Buka Proposal</span>
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </button>
+                  )}
 
                 {proposalMode === 'database' && result.proposalSourceType === 'database' && (
                   <button

@@ -136,6 +136,7 @@ import {
   resolveScheduleBookId,
 } from '../types/kpm';
 import { TroubleshootingReconcileResult } from '../utils/troubleshootingReconciler';
+import type { ExcludeApplyResult, ExcludeApplyTarget } from './TroubleshootingExcludePanel';
 import {
   capitalizeWords,
   formatNikDisplay,
@@ -326,6 +327,10 @@ interface MenuHubViewProps {
     result: TroubleshootingReconcileResult;
     goToProposalDetail: boolean;
   }) => Promise<{ ok: boolean; snapshot?: TroubleshootingReconcileSnapshot; error?: string }>;
+  onApplyExcludeToArsip?: (params: {
+    targets: ExcludeApplyTarget[];
+    goToProposalId?: string | null;
+  }) => Promise<ExcludeApplyResult>;
   onUndoTroubleshootingSnapshot?: (
     snapshotOrProposalId: string
   ) => Promise<{ ok: boolean; message?: string; warning?: string }>;
@@ -451,6 +456,7 @@ export function MenuHubView({
   onBulkPermanentDeleteKpms,
   reconcileSnapshots = {},
   onApplyTroubleshootingReconciliation,
+  onApplyExcludeToArsip,
   onUndoTroubleshootingSnapshot,
   onOpenProposalDetailFromTroubleshooting,
   proposalRabMap = {},
@@ -659,6 +665,7 @@ export function MenuHubView({
       proposal_deleted: { badge: 'Hapus Proposal', category: 'proposal', tone: 'rose' },
       reconcile_apply: { badge: 'Apply BAST', category: 'proposal', tone: 'teal' },
       reconcile_undo: { badge: 'Undo BAST', category: 'proposal', tone: 'amber' },
+      exclude_apply: { badge: 'Audit Exclude', category: 'kpm', tone: 'rose' },
       kpm_accept_all: { badge: 'Terima Semua KPM', category: 'kpm', tone: 'teal' },
       kpm_transfer: { badge: 'Transfer KPM', category: 'kpm', tone: 'amber' },
       csv_imported: { badge: 'Import CSV', category: 'kpm', tone: 'teal' },
@@ -7527,6 +7534,7 @@ export function MenuHubView({
           reportTemplate={reportTemplate}
           canUpdate={canUpdate}
           onApplyReconciliation={onApplyTroubleshootingReconciliation}
+          onApplyExcludeToArsip={onApplyExcludeToArsip}
           onOpenProposalDetail={onOpenProposalDetailFromTroubleshooting}
           onBack={() => onChangeSection('root')}
         />

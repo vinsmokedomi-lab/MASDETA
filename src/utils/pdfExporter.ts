@@ -10124,7 +10124,6 @@ export async function exportExcludeVerificationPdf({
     `Exclude: ${summary.totalExclude} (Judi Online: ${summary.byCategory.exclude_judol})`,
     `Aman: ${summary.totalAman}`,
     targetProposalName ? `Audit MASDETA: ${targetProposalName}` : '',
-    'Verifikasi Deterministik (Tanpa AI)',
   ].filter(Boolean);
 
   doc.setFont('helvetica', 'normal');

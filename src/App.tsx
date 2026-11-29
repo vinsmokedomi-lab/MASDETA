@@ -153,6 +153,10 @@ import {
   resolveScheduleBookId,
 } from './types/kpm';
 import { TroubleshootingReconcileResult } from './utils/troubleshootingReconciler';
+import type {
+  ExcludeApplyResult,
+  ExcludeApplyTarget,
+} from './components/TroubleshootingExcludePanel';
 import {
   getTodayLocalIsoDate,
   normalizePejabatNipNumber,
@@ -12118,6 +12122,274 @@ export default function App() {
     };
   };
 
+  const handleApplyExcludeToArsip = async (params: {
+    targets: ExcludeApplyTarget[];
+    goToProposalId?: string | null;
+  }): Promise<ExcludeApplyResult> => {
+    if (!requirePermission('update', 'memindahkan KPM terdeteksi exclude ke Arsip Berkas Ditolak')) {
+      return {
+        ok: false,
+        movedCount: 0,
+        affectedProposals: [],
+        error: 'Akses ditolak atau aplikasi sedang dalam mode Offline.',
+      };
+    }
+
+    if (params.targets.length === 0) {
+      return {
+        ok: false,
+        movedCount: 0,
+        affectedProposals: [],
+        error: 'Tidak ada KPM terpilih untuk dipindahkan.',
+      };
+    }
+
+    const targetMap = new Map(params.targets.map((t) => [t.kpmId, t]));
+    const lockedNames = new Set<string>();
+    const eligibleTargets: KpmRecord[] = [];
+
+    for (const rec of records) {
+      if (!targetMap.has(rec.id)) continue;
+      const sourceProp = proposals.find((p) =>
+        rec.proposalId
+          ? p.id === rec.proposalId
+          : p.namaProposal.trim().toLowerCase() === rec.proposal.trim().toLowerCase() &&
+            p.tahun === rec.tahun
+      );
+      if (sourceProp?.status === 'locked') {
+        lockedNames.add(sourceProp.namaProposal);
+        continue;
+      }
+      if (rec.validasi !== 'rejected') {
+        eligibleTargets.push(rec);
+      }
+    }
+
+    if (eligibleTargets.length === 0) {
+      const msg =
+        lockedNames.size > 0
+          ? `Proposal berstatus Terkunci (${Array.from(lockedNames).join(', ')}). Buka kunci terlebih dahulu.`
+          : 'KPM terpilih sudah berada di Arsip Berkas Ditolak atau tidak ditemukan.';
+      setFeedback({ type: 'error', message: msg });
+      return { ok: false, movedCount: 0, affectedProposals: [], error: msg };
+    }
+
+    const now = new Date().toISOString();
+    const eligibleIdSet = new Set(eligibleTargets.map((r) => r.id));
+
+    // Hitung nomor slot yang dikosongkan sebelum status KPM diubah
+    const affectedSlotMap = new Map<
+      string,
+      { proposalId: string; proposalName: string; vacatedSlots: number[] }
+    >();
+    for (const rec of eligibleTargets) {
+      if (rec.validasi !== 'accepted' || !rec.proposal?.trim()) continue;
+      const sourceProp = proposals.find((p) =>
+        rec.proposalId
+          ? p.id === rec.proposalId
+          : p.namaProposal.trim().toLowerCase() === rec.proposal.trim().toLowerCase() &&
+            p.tahun === rec.tahun
+      );
+      if (!sourceProp) continue;
+      const slotNum = getKpmSlotNumberInProposal(
+        rec,
+        records,
+        proposals,
+        items,
+        wilayahList,
+        proposalSlotMapRef.current
+      );
+      const entry = affectedSlotMap.get(sourceProp.id) || {
+        proposalId: sourceProp.id,
+        proposalName: sourceProp.namaProposal,
+        vacatedSlots: [],
+      };
+      if (slotNum !== null && !entry.vacatedSlots.includes(slotNum)) {
+        entry.vacatedSlots.push(slotNum);
+      }
+      affectedSlotMap.set(sourceProp.id, entry);
+    }
+
+    const acceptedToVacate = eligibleTargets.filter(
+      (r) => r.validasi === 'accepted' && Boolean(r.proposal?.trim())
+    );
+    const nextSlotMap =
+      acceptedToVacate.length > 0
+        ? vacateKpmSlotsInMap(
+            proposalSlotMapRef.current,
+            acceptedToVacate,
+            records,
+            proposals,
+            items,
+            wilayahList
+          )
+        : proposalSlotMapRef.current;
+
+    const newAuditLogs: KpmAuditLogEntry[] = [];
+    const newHistEntries: ProposalKpmHistoryEntry[] = [];
+
+    const mappedRecords = records.map((rec, idx) => {
+      if (!eligibleIdSet.has(rec.id)) return rec;
+      const t = targetMap.get(rec.id)!;
+      const dom = resolveKpmDomicile(rec, proposals, wilayahList);
+      const baseNote =
+        t.category === 'EXCLUDE_JUDOL'
+          ? 'Terdeteksi Judi Online (Audit Exclude Dinas)'
+          : `Terdeteksi Exclude Dinas (${t.excludeReason || 'Exclude'})`;
+      const ketSuffix = t.rawKeterangan?.trim() ? ` — Ket: ${t.rawKeterangan.trim()}` : '';
+      const autoLine = `${baseNote}${ketSuffix}`;
+      const existingCatatan = (rec.catatan || '').trim();
+      const nextCatatan = existingCatatan.includes(baseNote)
+        ? existingCatatan
+        : existingCatatan
+          ? `${autoLine}\n${existingCatatan}`
+          : autoLine;
+
+      const prevPlace =
+        rec.proposal?.trim() ||
+        (rec.validasi === 'pending' ? 'Database KPM' : 'Arsip Berkas Ditolak');
+
+      newAuditLogs.push({
+        id: `audit-exclude-${rec.id}-${Date.now()}-${idx}`,
+        kpmId: rec.id,
+        action: 'status_changed',
+        actorName: currentActor.nama,
+        actorEmail: currentActor.email,
+        timestamp: now,
+        proposal: 'Arsip Berkas Ditolak',
+        tahun: '',
+        changes: [
+          {
+            field: 'Status Validasi (Audit Exclude)',
+            before: `${formatValidationLabel(rec.validasi)} (${prevPlace})`,
+            after: 'Ditolak (Arsip Berkas Ditolak)',
+          },
+          {
+            field: 'Catatan Otomatis',
+            before: existingCatatan || '-',
+            after: nextCatatan,
+          },
+        ],
+      });
+
+      if (rec.proposal?.trim()) {
+        newHistEntries.push({
+          id: `hist-exclude-out-${rec.id}-${Date.now()}-${idx}`,
+          tahun: rec.tahun,
+          proposalName: rec.proposal,
+          kpmId: rec.id,
+          kpmName: rec.nama,
+          registerCode: rec.registerCode,
+          action: 'moved_out',
+          fromProposal: rec.proposal,
+          toProposal: `Arsip Berkas Ditolak (${baseNote})`,
+          actorName: currentActor.nama,
+          timestamp: now,
+        });
+      }
+
+      return {
+        ...rec,
+        validasi: 'rejected' as ValidationStatus,
+        proposalId: null,
+        proposal: '',
+        tahun: '',
+        registerCode: '',
+        kabKota: dom.kabKota,
+        kecamatan: dom.kecamatan,
+        kelurahan: dom.kelurahan,
+        catatan: nextCatatan,
+        updatedAt: now,
+      };
+    });
+
+    const affectedProposals = Array.from(affectedSlotMap.values()).map((ap) => ({
+      ...ap,
+      vacatedSlots: [...ap.vacatedSlots].sort((a, b) => a - b),
+    }));
+
+    const actEntry = createActivityHistoryEntry('exclude_apply', {
+      proposalName:
+        affectedProposals.length === 1
+          ? affectedProposals[0].proposalName
+          : `${affectedProposals.length} Proposal`,
+      detail: `Audit Exclude: ${eligibleTargets.length} KPM dipindahkan ke Arsip Berkas Ditolak (${affectedProposals.map((a) => `${a.proposalName}${a.vacatedSlots.length ? ` [Baris Kosong No. ${a.vacatedSlots.join(', ')}]` : ''}`).join('; ') || 'Standalone'}).`,
+      action: 'entered',
+    });
+
+    const nextRecords = mergeBastIntoRecords(
+      recalculateProposalRegisterCodes(mappedRecords, proposals, items, wilayahList, nextSlotMap),
+      kpmBastMapRef.current
+    );
+
+    const prevById = new Map(records.map((r) => [r.id, r]));
+    const changedRecords = nextRecords.filter((r) => {
+      const prev = prevById.get(r.id);
+      if (!prev) return true;
+      return (
+        eligibleIdSet.has(r.id) ||
+        prev.registerCode !== r.registerCode
+      );
+    });
+
+    const nextAuditLogs = [...newAuditLogs, ...kpmAuditLogs];
+    const nextHistory = [actEntry, ...newHistEntries, ...proposalHistory];
+
+    const ok = supabaseReadyRef.current
+      ? await runSupabaseMutation(
+          () =>
+            upsertKpmRecordsBatchInSupabase({
+              records: changedRecords,
+              proposals,
+              pengelolaList,
+              auditLogs: newAuditLogs,
+              historyEntries: [actEntry, ...newHistEntries],
+              includeDeliveries: false,
+            }),
+          'Gagal memindahkan KPM hasil Audit Exclude ke Supabase'
+        )
+      : await syncOperationalData(
+          {
+            records: nextRecords,
+            kpmAuditLogs: nextAuditLogs,
+            proposalHistory: nextHistory,
+          },
+          'update'
+        );
+
+    if (!ok) {
+      return {
+        ok: false,
+        movedCount: 0,
+        affectedProposals: [],
+        error: 'Gagal menyimpan perubahan ke server.',
+      };
+    }
+
+    if (nextSlotMap !== proposalSlotMapRef.current) {
+      persistProposalSlotMap(nextSlotMap, nextRecords, proposals);
+    }
+    setKpmAuditLogs(nextAuditLogs);
+    setProposalHistory(nextHistory);
+    setRecords(nextRecords);
+
+    if (params.goToProposalId) {
+      setHighlightEmptySlotsProposalId(params.goToProposalId);
+      openProposalDetailById(params.goToProposalId, 'menu');
+    }
+
+    setFeedback({
+      type: 'success',
+      message: `${eligibleTargets.length} KPM dipindahkan ke Arsip Berkas Ditolak dan slot proposal menjadi Baris Kosong.`,
+    });
+
+    return {
+      ok: true,
+      movedCount: eligibleTargets.length,
+      affectedProposals,
+    };
+  };
+
   const handleToggleBerkasDikembalikan = (kpmId: string, nextValue: boolean) => {
     if (!requirePermission('update', 'mengubah status pengembalian berkas')) return;
     const target = records.find((r) => r.id === kpmId);
@@ -13695,6 +13967,7 @@ export default function App() {
             onBulkPermanentDeleteKpms={handleBulkPermanentDeleteKpms}
             reconcileSnapshots={reconcileSnapshots}
             onApplyTroubleshootingReconciliation={handleApplyTroubleshootingReconciliation}
+            onApplyExcludeToArsip={handleApplyExcludeToArsip}
             onUndoTroubleshootingSnapshot={handleUndoTroubleshootingSnapshot}
             onOpenProposalDetailFromTroubleshooting={(proposalId) =>
               openProposalDetailById(proposalId, 'menu')
