@@ -91,6 +91,9 @@ const StandaloneKpmView = lazy(() =>
 const PengelolaBookingPanel = lazy(() =>
   import('./PengelolaBookingPanel').then((m) => ({ default: m.PengelolaBookingPanel }))
 );
+const MenuLaporanView = lazy(() =>
+  import('./MenuLaporanView').then((m) => ({ default: m.MenuLaporanView }))
+);
 import { PengelolaExportModal } from './PengelolaExportModal';
 import {
   BastTemplateConfig,
@@ -113,6 +116,8 @@ import {
   ProposalKpmHistoryEntry,
   ProposalRabMap,
   ProposalRecord,
+  ProposalReportMetaEntry,
+  ProposalReportMetaMap,
   ProposalSlotMap,
   ProposalStyleUsageRecord,
   ReportTemplateConfig,
@@ -346,6 +351,11 @@ interface MenuHubViewProps {
   proposalSchemaMissingNotice?: boolean;
   pengelolaBookings?: PengelolaBookingItem[];
   onSavePengelolaBookings?: (next: PengelolaBookingItem[]) => void;
+  proposalReportMetaMap?: ProposalReportMetaMap;
+  onSaveProposalReportMeta?: (
+    proposalId: string,
+    patch: Partial<ProposalReportMetaEntry>
+  ) => void;
 }
 
 export function MenuHubView({
@@ -458,6 +468,8 @@ export function MenuHubView({
   proposalSchemaMissingNotice = false,
   pengelolaBookings = [],
   onSavePengelolaBookings,
+  proposalReportMetaMap = {},
+  onSaveProposalReportMeta,
 }: MenuHubViewProps) {
   const isDesktopWeb = useIsDesktopWeb();
   const isNativeApp = !isDesktopWeb;
@@ -1899,18 +1911,13 @@ export function MenuHubView({
                     onClick={() => onChangeSection('laporan')}
                     className="flex min-h-[60px] w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-slate-50"
                   >
-                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-600">
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-teal-50 text-teal-700">
                       <FileSpreadsheet className="h-5 w-5" />
                     </div>
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
-                        <p className="text-sm font-semibold text-slate-900">Laporan</p>
-                        <span className="rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
-                          Coming Soon
-                        </span>
-                      </div>
+                      <p className="text-sm font-semibold text-slate-900">Laporan</p>
                       <p className="mt-0.5 truncate text-xs text-slate-500">
-                        Laporan &amp; rekapitulasi analitik berkala
+                        Laporan dokumentasi foto F4 Portrait per proposal
                       </p>
                     </div>
                     <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" />
@@ -7776,40 +7783,24 @@ export function MenuHubView({
     );
   }
 
-  // 9. LAPORAN (COMING SOON)
+  // 9. LAPORAN DOKUMENTASI FOTO F4 PORTRAIT
   return (
-    <div className="min-h-screen pb-24">
-      {renderSubHeader('Laporan', () => onChangeSection('root'), 'md:max-w-4xl')}
-      <div
-        className={`space-y-4 px-4 pt-6 ${
-          !isNativeApp ? 'md:mx-auto md:max-w-4xl md:px-6 md:pt-6' : ''
-        }`}
-      >
-        <div className="rounded-3xl border border-slate-200 bg-white px-5 py-10 text-center shadow-xs">
-          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-amber-200 bg-amber-50 text-amber-700">
-            <Clock className="h-7 w-7" />
-          </div>
-          <span className="mt-4 inline-flex items-center rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider text-amber-800">
-            Coming Soon
-          </span>
-          <h2 className="mt-3 text-base font-bold text-slate-900">
-            Fitur Laporan Segera Hadir
-          </h2>
-          <p className="mx-auto mt-1.5 max-w-xs text-xs leading-relaxed text-slate-500">
-            Modul penyusunan laporan berkala, grafik ringkasan, dan rekapitulasi resmi sedang dalam
-            tahap pengembangan.
-          </p>
-
-          <button
-            type="button"
-            onClick={() => onChangeSection('download')}
-            className="mt-5 inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-teal-700 px-5 text-sm font-semibold text-white transition-colors hover:bg-teal-800"
-          >
-            <Download className="h-4 w-4" />
-            <span>Buka Menu Download PDF</span>
-          </button>
-        </div>
-      </div>
-    </div>
+    <Suspense fallback={<LazyViewFallback label="Memuat halaman laporan..." />}>
+      <MenuLaporanView
+        selectedYear={selectedYear}
+        proposals={proposals}
+        records={records}
+        items={items}
+        wilayahList={wilayahList}
+        proposalSlotMap={proposalSlotMap}
+        reportTemplate={reportTemplate}
+        proposalReportMetaMap={proposalReportMetaMap}
+        canUpdate={canUpdate}
+        onSaveProposalReportMeta={onSaveProposalReportMeta}
+        onSelectKpm={onSelectKpm}
+        onPreviewDocument={onPreviewDocument}
+        onBack={() => onChangeSection('root')}
+      />
+    </Suspense>
   );
 }

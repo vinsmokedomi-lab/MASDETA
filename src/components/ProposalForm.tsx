@@ -9,15 +9,18 @@ import {
   X,
 } from 'lucide-react';
 import {
+  DEFAULT_PROPOSAL_PROGRAM_NAME,
   PROPOSAL_TIPE_OPTIONS,
   TAHUN_OPTIONS,
 } from '../data/kpmOptions';
 import {
+  DEFAULT_PROPOSAL_REPORT_ALBUM,
   KpmDocumentFile,
   ProposalChecklist,
   ProposalDocuments,
   ProposalFormValues,
   ProposalRecord,
+  ProposalReportMetaEntry,
   ProposalTipe,
 } from '../types/kpm';
 import {
@@ -28,6 +31,11 @@ import {
 import { DocumentUploadCard } from './DocumentUploadCard';
 import { ProposalDocumentUploadCard } from './ProposalDocumentUploadCard';
 import { PlaceholderSelect } from './FormControls';
+import {
+  ProposalIntermezzoAlbumEditor,
+  ProposalProgramSelector,
+  normalizeProposalReportAlbum,
+} from './ProposalIntermezzoAlbumEditor';
 import { useIsDesktopWeb } from '../utils/platform';
 import { useOfflineStatus } from '../contexts/OfflineContext';
 
@@ -35,6 +43,11 @@ interface ProposalFormProps {
   proposal: ProposalRecord;
   existingProposals?: ProposalRecord[];
   yearOptions?: string[];
+  reportMeta?: ProposalReportMetaEntry;
+  onSaveProposalReportMeta?: (
+    proposalId: string,
+    patch: Partial<ProposalReportMetaEntry>
+  ) => void;
   feedback?: { type: 'success' | 'error'; message: string } | null;
   onDismissFeedback?: () => void;
   onBack: () => void;
@@ -166,6 +179,8 @@ export function ProposalForm({
   proposal,
   existingProposals = [],
   yearOptions,
+  reportMeta,
+  onSaveProposalReportMeta,
   feedback,
   onDismissFeedback,
   onBack,
@@ -180,6 +195,11 @@ export function ProposalForm({
   const normalizeTipe = (t: string): ProposalTipe =>
     t === 'Perubahan' ? 'Perubahan' : 'Murni';
 
+  const resolvedInitialProgram =
+    reportMeta?.namaProgram?.trim() ||
+    proposal.namaProgram?.trim() ||
+    DEFAULT_PROPOSAL_PROGRAM_NAME;
+
   const [values, setValues] = useState<ProposalFormValues>({
     tahun: proposal.tahun,
     tipe: normalizeTipe(proposal.tipe),
@@ -188,6 +208,7 @@ export function ProposalForm({
     kelurahan: proposal.kelurahan,
     jalan: proposal.jalan,
     namaProposal: proposal.namaProposal,
+    namaProgram: resolvedInitialProgram,
     jumlahKpm: proposal.jumlahKpm ?? 66,
     status: proposal.status,
     checklist: {
@@ -216,6 +237,10 @@ export function ProposalForm({
       kelurahan: proposal.kelurahan,
       jalan: proposal.jalan,
       namaProposal: proposal.namaProposal,
+      namaProgram:
+        reportMeta?.namaProgram?.trim() ||
+        proposal.namaProgram?.trim() ||
+        DEFAULT_PROPOSAL_PROGRAM_NAME,
       jumlahKpm: proposal.jumlahKpm ?? 66,
       status: proposal.status,
       checklist: {
@@ -232,7 +257,7 @@ export function ProposalForm({
     });
     setJumlahKpmInput(String(proposal.jumlahKpm ?? 66));
     setErrors({});
-  }, [proposal]);
+  }, [proposal, reportMeta?.namaProgram]);
 
   const isPersistedLocked = proposal.status === 'locked';
   const isFormReadOnly = isPersistedLocked || isOffline;
@@ -353,6 +378,7 @@ export function ProposalForm({
       ...values,
       jumlahKpm: Number(jumlahKpmInput) || 66,
       namaProposal: proposal.namaProposal,
+      namaProgram: (values.namaProgram || '').trim() || DEFAULT_PROPOSAL_PROGRAM_NAME,
       catatan: values.catatan.trim(),
     });
   };
@@ -531,6 +557,16 @@ export function ProposalForm({
                   className="mt-1.5 min-h-[44px] w-full cursor-not-allowed rounded-xl border border-slate-300 bg-slate-100 px-3.5 text-sm font-semibold text-slate-700 focus:outline-none"
                 />
               </div>
+
+              {/* Nama Program */}
+              <ProposalProgramSelector
+                id="prop-edit-nama-program"
+                value={values.namaProgram || ''}
+                disabled={isFormReadOnly}
+                onChange={(nextProgram) =>
+                  setValues((prev) => ({ ...prev, namaProgram: nextProgram }))
+                }
+              />
 
               {/* Jumlah KPM */}
               <div id="proposal-field-jumlahKpm">
@@ -799,6 +835,26 @@ export function ProposalForm({
                   onPreview={onPreviewDocument}
                 />
               </div>
+            </div>
+          </section>
+
+          {/* 05. Album Foto Intermezzo Laporan */}
+          <section className="rounded-2xl border border-slate-200 bg-white p-4">
+            <h2 className="text-sm font-bold text-slate-900">
+              05. Album Foto Intermezzo Laporan
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-500">
+              Foto penyerahan simbolis, dokumentasi barang, dan foto penutup yang otomatis muncul di Halaman Laporan. Perubahan tersimpan otomatis.
+            </p>
+            <div className="mt-4">
+              <ProposalIntermezzoAlbumEditor
+                album={normalizeProposalReportAlbum(reportMeta?.album || DEFAULT_PROPOSAL_REPORT_ALBUM)}
+                disabled={isFormReadOnly || !onSaveProposalReportMeta}
+                onChange={(nextAlbum) => {
+                  onSaveProposalReportMeta?.(proposal.id, { album: nextAlbum });
+                }}
+                onPreviewDocument={onPreviewDocument}
+              />
             </div>
           </section>
           </div>

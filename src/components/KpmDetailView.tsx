@@ -136,13 +136,15 @@ interface KpmDetailViewProps {
   onDeleteRecord: (
     id: string,
     slotHandling?: SlotRemovalMode,
-    deleteAction?: KpmDeleteAction
+    deleteAction?: KpmDeleteAction,
+    reason?: string
   ) => void;
   onUpdateStatus: (
     id: string,
     status: ValidationStatus,
     targetProposalId?: string,
-    slotHandling?: SlotRemovalMode
+    slotHandling?: SlotRemovalMode,
+    reason?: string
   ) => void;
   onToggleAttendance?: (kpmId: string, nextPresent: boolean) => void;
   onUpdateAttendanceRepresentative?: (
@@ -3107,9 +3109,9 @@ export function KpmDetailView({
         currentStatus={record.validasi}
         requiresSlotChoice={Boolean(!isStandalone && record.validasi === 'accepted' && record.proposal?.trim())}
         onCancel={() => setConfirmDelete(false)}
-        onConfirm={(slotHandling, deleteAction) => {
+        onConfirm={(slotHandling, deleteAction, reason) => {
           setConfirmDelete(false);
-          onDeleteRecord(record.id, slotHandling, deleteAction);
+          onDeleteRecord(record.id, slotHandling, deleteAction, reason);
         }}
       />
 
@@ -3939,11 +3941,11 @@ export function KpmDetailView({
         }
         requiresSlotChoice={Boolean(!isStandalone && record.validasi === 'accepted' && record.proposal?.trim())}
         onCancel={() => setPendingStatusConfirm(null)}
-        onConfirm={(slotHandling) => {
+        onConfirm={(slotHandling, _deleteAction, reason) => {
           if (!pendingStatusConfirm) return;
           const nextSt = pendingStatusConfirm.targetStatus;
           setPendingStatusConfirm(null);
-          onUpdateStatus(record.id, nextSt, undefined, slotHandling);
+          onUpdateStatus(record.id, nextSt, undefined, slotHandling, reason);
         }}
       />
       {onSwapPenerimaPhoto && (

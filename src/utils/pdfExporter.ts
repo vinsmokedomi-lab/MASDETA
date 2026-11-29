@@ -19,6 +19,8 @@ import {
   ProposalBastMap,
   ProposalChangeLogEntry,
   ProposalRecord,
+  ProposalReportAlbum,
+  ProposalReportAlbumPhoto,
   ProposalSlotMap,
   ProposalTipe,
   ReportTemplateConfig,
@@ -8934,6 +8936,685 @@ export async function exportProposalPhotoLpjPdf({
     photoLoadedCount,
   };
 }
+
+// ============================================================================
+// LAPORAN DOKUMENTASI FOTO RESMI (F4 PORTRAIT 215 x 330 mm)
+// Margin: Atas 10mm, Bawah 10mm, Kanan 15mm, Kiri 20mm (Frame: 180 x 310 mm)
+// ============================================================================
+
+export const LAPORAN_F4_PORTRAIT_WIDTH_MM = 215;
+export const LAPORAN_F4_PORTRAIT_HEIGHT_MM = 330;
+export const LAPORAN_F4_PORTRAIT_MARGINS_MM = {
+  top: 10,
+  bottom: 10,
+  right: 15,
+  left: 20,
+} as const;
+
+export type LaporanKpmLabelFormat = 'number_name' | 'number_name_item' | 'number_only';
+export type LaporanClosingPlacement = 'fill_last_page' | 'new_page';
+
+export interface LaporanKopConfig {
+  line1: string;
+  line2: string;
+  line3: string;
+  line4: string;
+  logoUrl?: string;
+}
+
+export const DEFAULT_LAPORAN_KOP: LaporanKopConfig = {
+  line1: 'DINAS SOSIAL PEMERINTAH PROVINSI KALIMANTAN BARAT',
+  line2: 'Jl. Sutan Syahrir No. 3, Kel. Sui Bangkong, Kec. Pontianak Kota,',
+  line3: 'Kota Pontianak, Kalimantan Barat.',
+  line4: 'Telp : (0561) 732523 - Email : dinsos@kalbarprov.go.id',
+  logoUrl: DEFAULT_KOP_LOGO_URL,
+};
+
+export type LaporanGridCell =
+  | {
+      kind: 'intermezzo';
+      id: string;
+      section: 'page1' | 'page2' | 'closing';
+      photo: ProposalReportAlbumPhoto;
+      caption?: string;
+    }
+  | {
+      kind: 'kpm';
+      id: string;
+      slotNumber: number;
+      record: KpmRecord;
+      itemCode: string;
+      file?: KpmDocumentFile;
+    }
+  | {
+      kind: 'empty';
+      id: string;
+    };
+
+export interface LaporanPageDefinition {
+  pageNumber: number;
+  kind: 'intermezzo-1' | 'intermezzo-2' | 'kpm' | 'closing';
+  label: string;
+  cells: [LaporanGridCell, LaporanGridCell, LaporanGridCell, LaporanGridCell];
+}
+
+export interface BuildLaporanPagesOptions {
+  mergedSlots: MergedProposalSlot[];
+  album?: ProposalReportAlbum | null;
+  includePage1?: boolean;
+  includePage2?: boolean;
+  includeClosing?: boolean;
+  closingPlacement?: LaporanClosingPlacement;
+  includeMissingKpmPhoto?: boolean;
+}
+
+export function resolveDefaultLaporanLocationMeta(
+  proposal: ProposalRecord,
+  wilayahList: WilayahKabKota[] = INITIAL_WILAYAH_LIST
+): { lokasi: string; kecamatanKota: string } {
+  const dom = resolveProposalDomicile(
+    proposal.namaProposal,
+    [proposal],
+    proposal.tahun,
+    wilayahList
+  );
+  const lokasi = (proposal.namaProposal || dom.kelurahan || dom.kecamatan || '-').trim();
+
+  const rawKec = (dom.kecamatan || proposal.kecamatan || '')
+    .trim()
+    .replace(/^kecamatan\s+/i, '')
+    .replace(/^kec\.?\s+/i, '')
+    .trim();
+  const rawKabKota = (dom.kabKota || proposal.kabKota || 'Kota Pontianak').trim();
+  const cleanKota = /^kota\s+/i.test(rawKabKota)
+    ? rawKabKota.replace(/^kota\s+/i, '').trim()
+    : rawKabKota;
+
+  const kecamatanKota = [rawKec, cleanKota].filter(Boolean).join(' / ') || 'PONTIANAK';
+
+  return {
+    lokasi: lokasi.toUpperCase(),
+    kecamatanKota: kecamatanKota.toUpperCase(),
+  };
+}
+
+function padFourCells(
+  cells: LaporanGridCell[],
+  pagePrefix: string
+): [LaporanGridCell, LaporanGridCell, LaporanGridCell, LaporanGridCell] {
+  const result = cells.slice(0, 4);
+  while (result.length < 4) {
+    result.push({ kind: 'empty', id: `${pagePrefix}-empty-${result.length}` });
+  }
+  return result as [LaporanGridCell, LaporanGridCell, LaporanGridCell, LaporanGridCell];
+}
+
+export function buildLaporanDokumentasiPages({
+  mergedSlots,
+  album,
+  includePage1 = true,
+  includePage2 = true,
+  includeClosing = true,
+  closingPlacement = 'fill_last_page',
+  includeMissingKpmPhoto = true,
+}: BuildLaporanPagesOptions): LaporanPageDefinition[] {
+  const pages: LaporanPageDefinition[] = [];
+  const page1Photos = (album?.page1Photos || []).slice(0, 4);
+  const page2Photos = (album?.page2Photos || []).slice(0, 4);
+  const closingPhotos = (album?.closingPhotos || []).slice(0, 4);
+
+  if (includePage1 && page1Photos.length > 0) {
+    const cells: LaporanGridCell[] = page1Photos.map((photo, idx) => ({
+      kind: 'intermezzo',
+      id: `p1-${photo.id}-${idx}`,
+      section: 'page1',
+      photo,
+      caption: photo.caption,
+    }));
+    pages.push({
+      pageNumber: pages.length + 1,
+      kind: 'intermezzo-1',
+      label: 'Intermezzo 1 (Simbolis)',
+      cells: padFourCells(cells, 'p1'),
+    });
+  }
+
+  if (includePage2 && page2Photos.length > 0) {
+    const cells: LaporanGridCell[] = page2Photos.map((photo, idx) => ({
+      kind: 'intermezzo',
+      id: `p2-${photo.id}-${idx}`,
+      section: 'page2',
+      photo,
+      caption: photo.caption,
+    }));
+    pages.push({
+      pageNumber: pages.length + 1,
+      kind: 'intermezzo-2',
+      label: 'Intermezzo 2 (Barang Bantuan)',
+      cells: padFourCells(cells, 'p2'),
+    });
+  }
+
+  const kpmCells: LaporanGridCell[] = [];
+  for (const slot of mergedSlots) {
+    if (slot.kind !== 'kpm') continue;
+    const penerimaDoc = slot.record.documents.penerima;
+    const hasPhoto = Boolean(penerimaDoc && hasRenderableMedia(penerimaDoc));
+    if (!includeMissingKpmPhoto && !hasPhoto) continue;
+    kpmCells.push({
+      kind: 'kpm',
+      id: `kpm-${slot.record.id}-${slot.slotNumber}`,
+      slotNumber: slot.slotNumber,
+      record: slot.record,
+      itemCode: (slot.record.item || '').trim().toUpperCase(),
+      file: hasPhoto ? penerimaDoc : undefined,
+    });
+  }
+
+  const closingCells: LaporanGridCell[] =
+    includeClosing && closingPhotos.length > 0
+      ? closingPhotos.map((photo, idx) => ({
+          kind: 'intermezzo',
+          id: `closing-${photo.id}-${idx}`,
+          section: 'closing',
+          photo,
+          caption: photo.caption,
+        }))
+      : [];
+
+  if (kpmCells.length > 0) {
+    for (let i = 0; i < kpmCells.length; i += 4) {
+      const chunk = kpmCells.slice(i, i + 4);
+      const firstKpm = chunk[0];
+      const lastKpm = chunk[chunk.length - 1];
+      const firstNum = firstKpm.kind === 'kpm' ? String(firstKpm.slotNumber).padStart(2, '0') : '';
+      const lastNum = lastKpm.kind === 'kpm' ? String(lastKpm.slotNumber).padStart(2, '0') : '';
+      pages.push({
+        pageNumber: pages.length + 1,
+        kind: 'kpm',
+        label: firstNum === lastNum ? `KPM ${firstNum}` : `KPM ${firstNum}–${lastNum}`,
+        cells: padFourCells(chunk, `kpm-page-${pages.length + 1}`),
+      });
+    }
+  }
+
+  if (closingCells.length > 0) {
+    const remainingClosing = [...closingCells];
+    if (closingPlacement === 'fill_last_page' && pages.length > 0) {
+      const lastPage = pages[pages.length - 1];
+      if (lastPage.kind === 'kpm') {
+        const nextCells: LaporanGridCell[] = [...lastPage.cells];
+        for (let idx = 0; idx < 4 && remainingClosing.length > 0; idx += 1) {
+          if (nextCells[idx].kind === 'empty') {
+            nextCells[idx] = remainingClosing.shift()!;
+          }
+        }
+        lastPage.cells = nextCells as [
+          LaporanGridCell,
+          LaporanGridCell,
+          LaporanGridCell,
+          LaporanGridCell,
+        ];
+        if (remainingClosing.length < closingCells.length) {
+          lastPage.label = `${lastPage.label} + Penutup`;
+        }
+      }
+    }
+
+    while (remainingClosing.length > 0) {
+      const batch = remainingClosing.splice(0, 4);
+      pages.push({
+        pageNumber: pages.length + 1,
+        kind: 'closing',
+        label: 'Penutup',
+        cells: padFourCells(batch, `closing-page-${pages.length + 1}`),
+      });
+    }
+  }
+
+  return pages.map((p, idx) => ({ ...p, pageNumber: idx + 1 }));
+}
+
+export function formatLaporanKpmHeaderParts(
+  slotNumber: number,
+  nama: string,
+  itemCode: string,
+  format: LaporanKpmLabelFormat
+): { prefix: string; suffix: string } {
+  const numStr = String(slotNumber).padStart(2, '0');
+  const prefix = `KPM ${numStr}`;
+  if (format === 'number_only') {
+    return { prefix, suffix: '' };
+  }
+  const cleanName = (nama || '-').trim().toUpperCase();
+  if (format === 'number_name_item' && itemCode) {
+    return { prefix, suffix: ` - ${cleanName} (${itemCode})` };
+  }
+  return { prefix, suffix: ` - ${cleanName}` };
+}
+
+export interface ExportLaporanDokumentasiPortraitOptions {
+  proposal: ProposalRecord;
+  pages: LaporanPageDefinition[];
+  programName: string;
+  lokasiName: string;
+  kecamatanKota: string;
+  tahun: string;
+  kopConfig?: Partial<LaporanKopConfig>;
+  kpmLabelFormat?: LaporanKpmLabelFormat;
+  showIntermezzoCaption?: boolean;
+  fileName?: string;
+  onProgress?: (done: number, total: number) => void;
+}
+
+export async function exportLaporanDokumentasiPortraitPdf({
+  proposal,
+  pages,
+  programName,
+  lokasiName,
+  kecamatanKota,
+  tahun,
+  kopConfig,
+  kpmLabelFormat = 'number_name',
+  showIntermezzoCaption = false,
+  fileName,
+  onProgress,
+}: ExportLaporanDokumentasiPortraitOptions): Promise<{
+  savedFileName: string;
+  openedNative: boolean;
+  pageCount: number;
+  photoLoadedCount: number;
+}> {
+  if (pages.length === 0) {
+    throw new Error('Tidak ada halaman foto yang siap dicetak ke PDF Laporan.');
+  }
+
+  const effectiveKop: LaporanKopConfig = {
+    ...DEFAULT_LAPORAN_KOP,
+    ...kopConfig,
+  };
+
+  // Kumpulkan semua tugas muat foto unik
+  interface PhotoLoadTask {
+    cellId: string;
+    docFile: KpmDocumentFile;
+  }
+  const tasks: PhotoLoadTask[] = [];
+  for (const page of pages) {
+    for (const cell of page.cells) {
+      if (cell.kind === 'intermezzo' && cell.photo.file && hasRenderableMedia(cell.photo.file)) {
+        tasks.push({ cellId: cell.id, docFile: cell.photo.file });
+      } else if (cell.kind === 'kpm' && cell.file && hasRenderableMedia(cell.file)) {
+        tasks.push({ cellId: cell.id, docFile: cell.file });
+      }
+    }
+  }
+
+  const totalToLoad = tasks.length + 1; // +1 untuk logo kop
+  let doneCount = 0;
+
+  // Muat logo Pemprov Kalbar
+  const kopLogo = effectiveKop.logoUrl
+    ? await loadSingleImageForPdf(effectiveKop.logoUrl, 8000)
+    : null;
+  doneCount += 1;
+  onProgress?.(doneCount, totalToLoad);
+
+  // Muat seluruh foto intermezzo & foto penerima KPM dalam batch 4
+  const loadedImages = new Map<string, LoadedPdfImage | null>();
+  let photoLoadedCount = 0;
+  const BATCH_SIZE = 4;
+  for (let i = 0; i < tasks.length; i += BATCH_SIZE) {
+    const batch = tasks.slice(i, i + BATCH_SIZE);
+    const results = await Promise.all(
+      batch.map(async (task) => {
+        const img = await resolveKpmPortraitForPdf(task.docFile);
+        return { cellId: task.cellId, img };
+      })
+    );
+    for (const res of results) {
+      loadedImages.set(res.cellId, res.img);
+      if (res.img) photoLoadedCount += 1;
+    }
+    doneCount = Math.min(1 + i + BATCH_SIZE, totalToLoad);
+    onProgress?.(doneCount, totalToLoad);
+  }
+
+  const pageW = LAPORAN_F4_PORTRAIT_WIDTH_MM; // 215 mm
+  const pageH = LAPORAN_F4_PORTRAIT_HEIGHT_MM; // 330 mm
+  const mTop = LAPORAN_F4_PORTRAIT_MARGINS_MM.top; // 10 mm (1 cm)
+  const mBottom = LAPORAN_F4_PORTRAIT_MARGINS_MM.bottom; // 10 mm (1 cm)
+  const mRight = LAPORAN_F4_PORTRAIT_MARGINS_MM.right; // 15 mm (1.5 cm)
+  const mLeft = LAPORAN_F4_PORTRAIT_MARGINS_MM.left; // 20 mm (2 cm)
+
+  const frameX = mLeft; // 20 mm
+  const frameY = mTop; // 10 mm
+  const frameW = pageW - mLeft - mRight; // 180 mm
+  const frameH = pageH - mTop - mBottom; // 310 mm
+
+  const kopH = 30; // 30 mm
+  const metaRow1H = 7.5;
+  const metaRow2H = 10.5;
+  const metaRow3H = 7.5;
+  const metaRow4H = 10.5;
+  const metaH = metaRow1H + metaRow2H + metaRow3H + metaRow4H; // 36 mm
+  const gridH = frameH - kopH - metaH; // 244 mm
+  const cellW = frameW / 2; // 90 mm
+  const cellH = gridH / 2; // 122 mm
+
+  const gridTopY = frameY + kopH; // 40 mm
+  const gridMidY = gridTopY + cellH; // 162 mm
+  const metaTopY = gridTopY + gridH; // 284 mm
+  const midX = frameX + cellW; // 110 mm
+  const tahunMidX = midX + cellW / 2; // 155 mm
+
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: [pageW, pageH],
+  });
+
+  const drawContainedImage = (
+    img: LoadedPdfImage,
+    boxX: number,
+    boxY: number,
+    boxW: number,
+    boxH: number
+  ) => {
+    const imgRatio = img.width / Math.max(1, img.height);
+    const boxRatio = boxW / Math.max(1, boxH);
+    let drawW = boxW;
+    let drawH = boxH;
+    if (imgRatio > boxRatio) {
+      drawW = boxW;
+      drawH = boxW / imgRatio;
+    } else {
+      drawH = boxH;
+      drawW = boxH * imgRatio;
+    }
+    const drawX = boxX + (boxW - drawW) / 2;
+    const drawY = boxY + (boxH - drawH) / 2;
+    doc.addImage(img.dataUrl, img.format, drawX, drawY, drawW, drawH, undefined, 'FAST');
+  };
+
+  const drawCenteredMultiLine = (
+    text: string,
+    centerX: number,
+    boxTopY: number,
+    boxH: number,
+    maxW: number,
+    fontSize: number,
+    fontStyle: 'normal' | 'bold'
+  ) => {
+    doc.setFont('helvetica', fontStyle);
+    doc.setFontSize(fontSize);
+    doc.setTextColor(0, 0, 0);
+    const wrapped = (doc.splitTextToSize(text || '-', maxW) as string[]).slice(0, 2);
+    const lineHeight = fontSize * 0.42;
+    const totalTextH = wrapped.length * lineHeight;
+    const startBaselineY =
+      boxTopY + (boxH - totalTextH) / 2 + fontSize * 0.34;
+    wrapped.forEach((line, idx) => {
+      doc.text(line, centerX, startBaselineY + idx * lineHeight, { align: 'center' });
+    });
+  };
+
+  const totalPages = pages.length;
+  const cleanProgram = (programName || 'BANTUAN USAHA MANDIRI').trim().toUpperCase();
+  const cleanLokasi = (lokasiName || proposal.namaProposal || '-').trim().toUpperCase();
+  const cleanKecKota = (kecamatanKota || 'PONTIANAK').trim().toUpperCase();
+  const cleanTahun = (tahun || proposal.tahun || '2026').trim();
+
+  pages.forEach((page, pageIdx) => {
+    if (pageIdx > 0) {
+      doc.addPage([pageW, pageH], 'portrait');
+    }
+
+    // 1. Garis rangka luar & sekat utama tabel (hitam tegas 0.35mm)
+    doc.setDrawColor(0, 0, 0);
+    doc.setLineWidth(0.35);
+    doc.rect(frameX, frameY, frameW, frameH);
+
+    // Garis bawah kop
+    doc.line(frameX, gridTopY, frameX + frameW, gridTopY);
+
+    // Sekat grid foto 2x2
+    doc.line(midX, gridTopY, midX, metaTopY);
+    doc.line(frameX, gridMidY, frameX + frameW, gridMidY);
+    doc.line(frameX, metaTopY, frameX + frameW, metaTopY);
+
+    // Sekat tabel metadata bawah (4 baris)
+    const metaY2 = metaTopY + metaRow1H;
+    const metaY3 = metaY2 + metaRow2H;
+    const metaY4 = metaY3 + metaRow3H;
+    doc.line(frameX, metaY2, frameX + frameW, metaY2);
+    doc.line(frameX, metaY3, frameX + frameW, metaY3);
+    doc.line(frameX, metaY4, frameX + frameW, metaY4);
+    // Sekat vertikal metadata bawah
+    doc.line(midX, metaTopY, midX, frameY + frameH);
+    doc.line(tahunMidX, metaY3, tahunMidX, frameY + frameH);
+
+    // 2. Konten Kop Instansi (Top 30mm)
+    const logoBoxX = frameX + 6;
+    const logoBoxY = frameY + 3.5;
+    const logoBoxW = 21;
+    const logoBoxH = 23;
+    if (kopLogo) {
+      drawContainedImage(kopLogo, logoBoxX, logoBoxY, logoBoxW, logoBoxH);
+    }
+
+    const kopTextCenterX = frameX + 28 + (frameW - 32) / 2;
+    const kopTextMaxW = frameW - 36;
+    doc.setTextColor(0, 0, 0);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10.5);
+    const kopLine1 =
+      (doc.splitTextToSize(effectiveKop.line1.trim(), kopTextMaxW) as string[])[0] ||
+      effectiveKop.line1;
+    doc.text(kopLine1, kopTextCenterX, frameY + 10.5, { align: 'center' });
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    const kopLine2 =
+      (doc.splitTextToSize(effectiveKop.line2.trim(), kopTextMaxW) as string[])[0] ||
+      effectiveKop.line2;
+    const kopLine3 =
+      (doc.splitTextToSize(effectiveKop.line3.trim(), kopTextMaxW) as string[])[0] ||
+      effectiveKop.line3;
+    const kopLine4 =
+      (doc.splitTextToSize(effectiveKop.line4.trim(), kopTextMaxW) as string[])[0] ||
+      effectiveKop.line4;
+    doc.text(kopLine2, kopTextCenterX, frameY + 15.8, { align: 'center' });
+    doc.text(kopLine3, kopTextCenterX, frameY + 20.4, { align: 'center' });
+    doc.text(kopLine4, kopTextCenterX, frameY + 25.0, { align: 'center' });
+
+    // 3. Konten Grid Foto 2x2
+    page.cells.forEach((cell, cellIdx) => {
+      if (cell.kind === 'empty') return;
+      const col = cellIdx % 2;
+      const row = Math.floor(cellIdx / 2);
+      const cellX = frameX + col * cellW;
+      const cellY = gridTopY + row * cellH;
+      const padX = 3.2;
+      const padBottom = 3.2;
+
+      if (cell.kind === 'intermezzo') {
+        const img = loadedImages.get(cell.id) || null;
+        const captionText =
+          showIntermezzoCaption && cell.caption?.trim() ? cell.caption.trim() : '';
+        const captionH = captionText ? 7.5 : 0;
+        const imgBoxX = cellX + padX;
+        const imgBoxY = cellY + 3.2;
+        const imgBoxW = cellW - padX * 2;
+        const imgBoxH = cellH - 3.2 - padBottom - captionH;
+
+        if (img) {
+          drawContainedImage(img, imgBoxX, imgBoxY, imgBoxW, imgBoxH);
+        } else {
+          doc.setDrawColor(203, 213, 225);
+          doc.setLineWidth(0.2);
+          doc.rect(imgBoxX, imgBoxY, imgBoxW, imgBoxH);
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(8);
+          doc.setTextColor(100, 116, 139);
+          doc.text('Foto tidak dapat dimuat', cellX + cellW / 2, imgBoxY + imgBoxH / 2, {
+            align: 'center',
+          });
+          doc.setDrawColor(0, 0, 0);
+          doc.setLineWidth(0.35);
+        }
+
+        if (captionText) {
+          drawCenteredMultiLine(
+            captionText,
+            cellX + cellW / 2,
+            cellY + cellH - captionH - 1.5,
+            captionH,
+            cellW - 6,
+            7.8,
+            'normal'
+          );
+        }
+        return;
+      }
+
+      // cell.kind === 'kpm'
+      const stripH = 8.5;
+      const { prefix, suffix } = formatLaporanKpmHeaderParts(
+        cell.slotNumber,
+        cell.record.nama,
+        cell.itemCode,
+        kpmLabelFormat
+      );
+
+      // Render label KPM terpusat dengan prefix bold ("KPM 01") + suffix normal (" - NAMA")
+      const headerFontSize = 8.3;
+      const maxLabelW = cellW - 5;
+      doc.setFontSize(headerFontSize);
+      doc.setTextColor(0, 0, 0);
+      doc.setFont('helvetica', 'bold');
+      const prefixW = doc.getTextWidth(prefix);
+      let fittedSuffix = suffix;
+      if (fittedSuffix) {
+        doc.setFont('helvetica', 'normal');
+        while (
+          fittedSuffix.length > 4 &&
+          prefixW + doc.getTextWidth(fittedSuffix) > maxLabelW
+        ) {
+          fittedSuffix = `${fittedSuffix.slice(0, -2).trimEnd()}…`;
+        }
+      }
+      doc.setFont('helvetica', 'normal');
+      const suffixW = fittedSuffix ? doc.getTextWidth(fittedSuffix) : 0;
+      const totalLabelW = prefixW + suffixW;
+      const labelStartX = cellX + (cellW - totalLabelW) / 2;
+      const labelBaselineY = cellY + 5.7;
+
+      doc.setFont('helvetica', 'bold');
+      doc.text(prefix, labelStartX, labelBaselineY);
+      if (fittedSuffix) {
+        doc.setFont('helvetica', 'normal');
+        doc.text(fittedSuffix, labelStartX + prefixW, labelBaselineY);
+      }
+
+      const img = loadedImages.get(cell.id) || null;
+      const imgBoxX = cellX + padX;
+      const imgBoxY = cellY + stripH + 1.2;
+      const imgBoxW = cellW - padX * 2;
+      const imgBoxH = cellH - stripH - 1.2 - padBottom;
+
+      if (img) {
+        drawContainedImage(img, imgBoxX, imgBoxY, imgBoxW, imgBoxH);
+      } else {
+        doc.setDrawColor(203, 213, 225);
+        doc.setFillColor(248, 250, 252);
+        doc.setLineWidth(0.2);
+        doc.rect(imgBoxX, imgBoxY, imgBoxW, imgBoxH, 'FD');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8.2);
+        doc.setTextColor(100, 116, 139);
+        doc.text('Foto Penerima Belum Diunggah', cellX + cellW / 2, imgBoxY + imgBoxH / 2 - 2, {
+          align: 'center',
+        });
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.5);
+        doc.text(
+          `${prefix}${fittedSuffix}`,
+          cellX + cellW / 2,
+          imgBoxY + imgBoxH / 2 + 3.5,
+          { align: 'center' }
+        );
+        doc.setDrawColor(0, 0, 0);
+        doc.setLineWidth(0.35);
+      }
+    });
+
+    // 4. Konten Tabel Metadata Bawah (4 baris)
+    // Row 1: PROGRAM | LOKASI
+    drawCenteredMultiLine('PROGRAM', frameX + cellW / 2, metaTopY, metaRow1H, cellW - 4, 8.5, 'bold');
+    drawCenteredMultiLine('LOKASI', midX + cellW / 2, metaTopY, metaRow1H, cellW - 4, 8.5, 'bold');
+
+    // Row 2: Nilai PROGRAM | Nilai LOKASI
+    drawCenteredMultiLine(cleanProgram, frameX + cellW / 2, metaY2, metaRow2H, cellW - 6, 9, 'normal');
+    drawCenteredMultiLine(cleanLokasi, midX + cellW / 2, metaY2, metaRow2H, cellW - 6, 9, 'normal');
+
+    // Row 3: KECAMATAN / KOTA | TAHUN | HALAMAN
+    drawCenteredMultiLine(
+      'KECAMATAN / KOTA',
+      frameX + cellW / 2,
+      metaY3,
+      metaRow3H,
+      cellW - 4,
+      8.5,
+      'bold'
+    );
+    drawCenteredMultiLine('TAHUN', midX + cellW / 4, metaY3, metaRow3H, cellW / 2 - 4, 8.5, 'bold');
+    drawCenteredMultiLine(
+      'HALAMAN',
+      tahunMidX + cellW / 4,
+      metaY3,
+      metaRow3H,
+      cellW / 2 - 4,
+      8.5,
+      'bold'
+    );
+
+    // Row 4: Nilai KECAMATAN / KOTA | Nilai TAHUN | Nilai HALAMAN
+    drawCenteredMultiLine(
+      cleanKecKota,
+      frameX + cellW / 2,
+      metaY4,
+      metaRow4H,
+      cellW - 6,
+      9,
+      'normal'
+    );
+    drawCenteredMultiLine(cleanTahun, midX + cellW / 4, metaY4, metaRow4H, cellW / 2 - 4, 9.5, 'normal');
+    drawCenteredMultiLine(
+      `${pageIdx + 1} / ${totalPages}`,
+      tahunMidX + cellW / 4,
+      metaY4,
+      metaRow4H,
+      cellW / 2 - 4,
+      9.5,
+      'normal'
+    );
+  });
+
+  const safeSlug = (proposal.namaProposal || 'Laporan')
+    .replace(/[^\w\s-]/g, '')
+    .trim()
+    .replace(/\s+/g, '_');
+  const defaultName = `Laporan_Foto_${safeSlug}_${cleanTahun}`;
+  const saved = await saveOrOpenPdfDocument(doc, fileName || defaultName);
+
+  return {
+    ...saved,
+    pageCount: totalPages,
+    photoLoadedCount,
+  };
+}
+
 
 
 

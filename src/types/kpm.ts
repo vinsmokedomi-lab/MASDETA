@@ -172,6 +172,7 @@ export interface ProposalRecord {
   kelurahan?: string;
   jalan?: string;
   namaProposal: string;
+  namaProgram?: string;
   jumlahKpm?: number;
   status: ProposalLockStatus;
   checklist: ProposalChecklist;
@@ -189,6 +190,7 @@ export interface ProposalFormValues {
   kelurahan?: string;
   jalan?: string;
   namaProposal: string;
+  namaProgram?: string;
   jumlahKpm?: number;
   status: ProposalLockStatus;
   checklist: ProposalChecklist;
@@ -751,3 +753,31 @@ export interface PengelolaBookingItem {
   createdBy: string;
   updatedAt: string;
 }
+
+export interface ProposalReportAlbumPhoto {
+  id: string;
+  file: KpmDocumentFile;
+  caption?: string;
+  addedAt: string;
+}
+
+export interface ProposalReportAlbum {
+  page1Photos: ProposalReportAlbumPhoto[];
+  page2Photos: ProposalReportAlbumPhoto[];
+  closingPhotos: ProposalReportAlbumPhoto[];
+}
+
+export const DEFAULT_PROPOSAL_REPORT_ALBUM: ProposalReportAlbum = {
+  page1Photos: [],
+  page2Photos: [],
+  closingPhotos: [],
+};
+
+export interface ProposalReportMetaEntry {
+  namaProgram?: string;
+  album?: ProposalReportAlbum;
+  updatedAt?: string;
+}
+
+export type ProposalReportMetaMap = Record<string, ProposalReportMetaEntry>;
+

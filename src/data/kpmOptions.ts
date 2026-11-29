@@ -253,6 +253,19 @@ export const PROPOSAL_TIPE_OPTIONS: ProposalTipe[] = [
   'Perubahan',
 ];
 
+export const DEFAULT_PROPOSAL_PROGRAM_NAME = 'Bantuan Usaha Mandiri';
+
+export const PROPOSAL_PROGRAM_OPTIONS: string[] = [
+  'Bantuan Usaha Mandiri',
+  'Bantuan Peralatan Kerja',
+  'Bantuan Peralatan Usaha Ekonomi Produktif (UEP)',
+  'Bantuan Pengembangan Ekonomi Masyarakat',
+  'Bantuan Pemberdayaan Usaha Mikro & Mandiri',
+  'Bantuan Sarana Penunjang Usaha Kecil',
+  'Bantuan Peralatan Kerja Bagi Keluarga Fakir Miskin Potensial',
+  'Bantuan Stimulan Usaha Ekonomi Keluarga',
+];
+
 export const ALL_KELURAHAN_OPTIONS: string[] = Array.from(
   new Set(Object.values(KELURAHAN_BY_KECAMATAN).flat())
 );
@@ -261,6 +274,7 @@ export const INITIAL_PROPOSAL_FORM_VALUES: ProposalFormValues = {
   tahun: '2026',
   tipe: '',
   namaProposal: '',
+  namaProgram: DEFAULT_PROPOSAL_PROGRAM_NAME,
   jumlahKpm: 66,
   status: 'unlocked',
   checklist: {

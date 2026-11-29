@@ -127,6 +127,8 @@ import {
   ProposalLockStatus,
   ProposalRabMap,
   ProposalRecord,
+  ProposalReportMetaEntry,
+  ProposalReportMetaMap,
   ProposalSlotMap,
   ProposalSlotState,
   ProposalStyleUsageRecord,
@@ -956,6 +958,22 @@ export default function App() {
   const [pejabatList, setPejabatList] = useState<PejabatProfile[]>(DEFAULT_PEJABAT_LIST);
   const [proposalBastMap, setProposalBastMap] = useState<ProposalBastMap>({});
   const proposalBastMapRef = useRef<ProposalBastMap>({});
+  const [proposalReportMetaMap, setProposalReportMetaMap] = useState<ProposalReportMetaMap>(() => {
+    try {
+      const raw = localStorage.getItem('masdeta_slice_masdeta_proposal_report_meta_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return parsed as ProposalReportMetaMap;
+        }
+      }
+    } catch {
+      // Abaikan kegagalan baca cache lokal
+    }
+    return {};
+  });
+  const proposalReportMetaMapRef = useRef<ProposalReportMetaMap>(proposalReportMetaMap);
+  proposalReportMetaMapRef.current = proposalReportMetaMap;
   const [proposalRabMap, setProposalRabMap] = useState<ProposalRabMap>({});
   const [proposalStyleHistory, setProposalStyleHistory] = useState<ProposalStyleUsageRecord[]>([]);
   const [proposalSchemaMissingNotice, setProposalSchemaMissingNotice] = useState<boolean>(false);
@@ -2095,6 +2113,7 @@ export default function App() {
             'chat_delivery_watermarks',
             'masdeta_user_aliases_v1',
             'masdeta_proposal_slots_v1',
+            'masdeta_proposal_report_meta_v1',
           ]),
           fetchDocumentTemplatesBatch(
             [
@@ -2119,6 +2138,9 @@ export default function App() {
           | Record<string, Record<string, string>>
           | undefined;
         const fetchedSlotMap = stateBatch['masdeta_proposal_slots_v1'] as ProposalSlotMap | undefined;
+        const fetchedReportMetaMap = stateBatch['masdeta_proposal_report_meta_v1'] as
+          | ProposalReportMetaMap
+          | undefined;
 
         const fetchedTemplate = templatesBatch.report as ReportTemplateConfig | undefined;
         const fetchedCouponConfig = templatesBatch.kupon as CouponPrintConfig | undefined;
@@ -2270,6 +2292,22 @@ export default function App() {
         }
         if (fetchedAliases && typeof fetchedAliases === 'object' && !Array.isArray(fetchedAliases)) {
           setUserAliasesByOwner(fetchedAliases);
+        }
+        if (
+          fetchedReportMetaMap &&
+          typeof fetchedReportMetaMap === 'object' &&
+          !Array.isArray(fetchedReportMetaMap)
+        ) {
+          proposalReportMetaMapRef.current = fetchedReportMetaMap;
+          setProposalReportMetaMap(fetchedReportMetaMap);
+          try {
+            localStorage.setItem(
+              'masdeta_slice_masdeta_proposal_report_meta_v1',
+              JSON.stringify(fetchedReportMetaMap)
+            );
+          } catch {
+            // Abaikan error kuota cache lokal
+          }
         }
         if (!isManualRefreshingRef.current) {
           setRecords((prev) =>
@@ -5451,7 +5489,8 @@ export default function App() {
   const handleDeleteKpm = (
     id: string,
     slotHandling: SlotRemovalMode = 'vacate',
-    deleteAction: KpmDeleteAction = 'permanent'
+    deleteAction: KpmDeleteAction = 'permanent',
+    reason?: string
   ) => {
     if ((typeof navigator !== 'undefined' && !navigator.onLine) || !isOnlineRef.current) {
       setFeedback({
@@ -5470,6 +5509,7 @@ export default function App() {
         deleteAction === 'rejected' ? 'rejected' : 'pending';
       handleUpdateKpmStatus(id, nextStatus, undefined, slotHandling, {
         skipPermissionCheck: true,
+        reason,
       });
       return;
     }
@@ -5505,6 +5545,7 @@ export default function App() {
     }
 
     const now = new Date().toISOString();
+    const cleanReason = reason?.trim() || '';
     const removedHistory: ProposalKpmHistoryEntry[] = target.proposal?.trim()
       ? [
           {
@@ -5516,6 +5557,7 @@ export default function App() {
             registerCode: target.registerCode,
             action: 'removed',
             fromProposal: target.proposal,
+            toProposal: cleanReason || undefined,
             actorName: currentActor.nama,
             timestamp: now,
           },
@@ -5573,7 +5615,7 @@ export default function App() {
     if (nextSlotMap !== proposalSlotMapRef.current) {
       persistProposalSlotMap(nextSlotMap, nextRecords);
     }
-    if (wasInAcceptedProposal && slotHandling === 'vacate') {
+    if (wasInAcceptedProposal && (slotHandling === 'vacate' || Boolean(cleanReason))) {
       appendProposalChangeLogs([
         {
           id: `pchg-del-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -5587,7 +5629,7 @@ export default function App() {
           oldNik: target.nikKtp,
           oldItem: target.item,
           oldKelurahan: target.kelurahan,
-          reason: 'Dihapus permanen dari daftar proposal',
+          reason: cleanReason || 'Dihapus permanen dari daftar proposal',
           source: 'auto',
           actorName: currentActor.nama,
           timestamp: now,
@@ -6405,8 +6447,13 @@ export default function App() {
     status: ValidationStatus,
     targetProposalId?: string,
     slotHandling: SlotRemovalMode = 'vacate',
-    options?: { skipPermissionCheck?: boolean }
+    optionsOrReason?: string | { skipPermissionCheck?: boolean; reason?: string }
   ) => {
+    const options =
+      typeof optionsOrReason === 'string'
+        ? { reason: optionsOrReason }
+        : optionsOrReason;
+    const cleanReason = options?.reason?.trim() || '';
     if (
       !options?.skipPermissionCheck &&
       !requirePermission('update', 'mengubah status validasi KPM', { allowOffline: true })
@@ -6500,6 +6547,13 @@ export default function App() {
         field: 'Penempatan',
         before: prevPlaceLabel,
         after: nextPlaceLabel,
+      });
+    }
+    if (cleanReason) {
+      auditChanges.push({
+        field: 'Alasan Pengeluaran',
+        before: '-',
+        after: cleanReason,
       });
     }
 
@@ -6623,7 +6677,7 @@ export default function App() {
     if (nextSlotMap !== proposalSlotMapRef.current) {
       persistProposalSlotMap(nextSlotMap, nextRecords);
     }
-    if (isLeavingPrevProp && slotHandling === 'vacate') {
+    if (isLeavingPrevProp && (slotHandling === 'vacate' || Boolean(cleanReason))) {
       appendProposalChangeLogs([
         {
           id: `pchg-st-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -6638,11 +6692,12 @@ export default function App() {
           oldItem: target.item,
           oldKelurahan: target.kelurahan,
           reason:
-            status === 'rejected'
+            cleanReason ||
+            (status === 'rejected'
               ? 'Dipindahkan ke Arsip Berkas Ditolak'
               : nextProposalName
                 ? `Dipindahkan ke ${nextProposalName}`
-                : 'Dikembalikan ke Database KPM',
+                : 'Dikembalikan ke Database KPM'),
           source: 'auto',
           actorName: currentActor.nama,
           timestamp: now,
@@ -8463,6 +8518,46 @@ export default function App() {
     }
   };
 
+  const handleSaveProposalReportMeta = (
+    proposalId: string,
+    patch: Partial<ProposalReportMetaEntry>
+  ) => {
+    if (!proposalId) return;
+    if ((typeof navigator !== 'undefined' && !navigator.onLine) || !isOnlineRef.current) {
+      setFeedback({
+        type: 'error',
+        message: 'Mode Offline (Read-Only): Perubahan identitas program & album laporan dinonaktifkan saat offline.',
+      });
+      return;
+    }
+    const prevEntry = proposalReportMetaMapRef.current[proposalId] || {};
+    const nextEntry: ProposalReportMetaEntry = {
+      ...prevEntry,
+      ...patch,
+      updatedAt: new Date().toISOString(),
+    };
+    const nextMap: ProposalReportMetaMap = {
+      ...proposalReportMetaMapRef.current,
+      [proposalId]: nextEntry,
+    };
+    proposalReportMetaMapRef.current = nextMap;
+    setProposalReportMetaMap(nextMap);
+    try {
+      localStorage.setItem(
+        'masdeta_slice_masdeta_proposal_report_meta_v1',
+        JSON.stringify(nextMap)
+      );
+    } catch {
+      // Abaikan error kuota cache lokal
+    }
+    void saveAppStateSlice('masdeta_proposal_report_meta_v1', nextMap);
+    if (patch.namaProgram !== undefined) {
+      setProposals((prev) =>
+        prev.map((p) => (p.id === proposalId ? { ...p, namaProgram: patch.namaProgram } : p))
+      );
+    }
+  };
+
   const handleSaveProposalRab = async (config: SavedProposalRabConfig) => {
     if (!requirePermission('update', 'menyimpan konfigurasi RAB proposal')) {
       throw new Error('Anda tidak memiliki izin untuk menyimpan konfigurasi RAB proposal.');
@@ -8934,6 +9029,7 @@ export default function App() {
       kelurahan: values.kelurahan,
       jalan: values.jalan,
       namaProposal: values.namaProposal,
+      namaProgram: values.namaProgram,
       jumlahKpm: values.jumlahKpm ?? 66,
       status: values.status,
       checklist: values.checklist,
@@ -8954,6 +9050,11 @@ export default function App() {
 
     setProposals(nextProposals);
     setProposalHistory(nextHistory);
+    if (values.namaProgram?.trim()) {
+      handleSaveProposalReportMeta(newProposal.id, {
+        namaProgram: values.namaProgram.trim(),
+      });
+    }
     if (supabaseReadyRef.current) {
       void runSupabaseMutation(
         () =>
@@ -9014,6 +9115,7 @@ export default function App() {
             ...p,
             tahun: values.tahun,
             tipe: values.tipe as ProposalRecord['tipe'],
+            namaProgram: values.namaProgram ?? p.namaProgram,
             jumlahKpm: values.jumlahKpm ?? p.jumlahKpm ?? 66,
             status: values.status,
             checklist: values.checklist,
@@ -9023,6 +9125,11 @@ export default function App() {
           }
         : p
     );
+    if (values.namaProgram !== undefined) {
+      handleSaveProposalReportMeta(proposalId, {
+        namaProgram: values.namaProgram.trim(),
+      });
+    }
 
     let nextRecords = records;
     let nextProposalHistory = proposalHistory;
@@ -9485,6 +9592,21 @@ export default function App() {
       proposalBastMapRef.current = nextBastMap;
       setProposalBastMap(nextBastMap);
       void saveDocumentTemplateInSupabase('proposal_bast', 'masdeta_proposal_bast_v1', nextBastMap);
+    }
+    if (proposalReportMetaMapRef.current[proposalId]) {
+      const nextReportMetaMap = { ...proposalReportMetaMapRef.current };
+      delete nextReportMetaMap[proposalId];
+      proposalReportMetaMapRef.current = nextReportMetaMap;
+      setProposalReportMetaMap(nextReportMetaMap);
+      try {
+        localStorage.setItem(
+          'masdeta_slice_masdeta_proposal_report_meta_v1',
+          JSON.stringify(nextReportMetaMap)
+        );
+      } catch {
+        // Abaikan error cache lokal
+      }
+      void saveAppStateSlice('masdeta_proposal_report_meta_v1', nextReportMetaMap);
     }
     setProposalHistory((prev) => [actEntry, ...prev]);
     if (activeProposalId === proposalId) {
@@ -11519,6 +11641,7 @@ export default function App() {
       }
     }
 
+    const reconcileOutHistoryEntries: ProposalKpmHistoryEntry[] = [];
     const mappedRecords = [
       ...records.map((rec) => {
         const excludedRow = excludedByKpmId.get(rec.id);
@@ -11526,6 +11649,19 @@ export default function App() {
           const tag = `Eks Proposal ${prop.namaProposal} — Over Kuota BAST ${excludedRow.kodeItem}`;
           const prevNote = (rec.catatan || '').trim();
           const nextCatatan = prevNote ? `${tag}\n${prevNote}` : tag;
+          reconcileOutHistoryEntries.push({
+            id: `hist-recon-out-${rec.id}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+            tahun: prop.tahun,
+            proposalName: prop.namaProposal,
+            kpmId: rec.id,
+            kpmName: rec.nama,
+            registerCode: rec.registerCode,
+            action: 'moved_out',
+            fromProposal: prop.namaProposal,
+            toProposal: `Database KPM (Over Kuota BAST ${excludedRow.kodeItem})`,
+            actorName: currentActor.nama,
+            timestamp: now,
+          });
           newAuditLogs.push({
             id: `audit-reconcile-out-${rec.id}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
             kpmId: rec.id,
@@ -11634,7 +11770,7 @@ export default function App() {
     });
 
     const nextAuditLogs = [...newAuditLogs, ...kpmAuditLogs];
-    const nextHistory = [actEntry, ...proposalHistory];
+    const nextHistory = [actEntry, ...reconcileOutHistoryEntries, ...proposalHistory];
 
     const ok = supabaseReadyRef.current
       ? await runSupabaseMutation(
@@ -11644,7 +11780,7 @@ export default function App() {
               proposals,
               pengelolaList,
               auditLogs: newAuditLogs,
-              historyEntries: [actEntry],
+              historyEntries: [actEntry, ...reconcileOutHistoryEntries],
               includeDeliveries: false,
             }),
           'Gagal menerapkan rekonsiliasi BAST ke Supabase'
@@ -13001,6 +13137,7 @@ export default function App() {
                     (!entry.tahun || entry.tahun === activeProposal.tahun))
               )}
               kpmAuditLogs={kpmAuditLogs}
+              trashBin={trashBin}
               onReplaceKpmInProposal={handleReplaceKpmInProposal}
               onAddManualProposalChange={handleAddManualProposalChange}
               onUpdateProposalChangeReason={handleUpdateProposalChangeReason}
@@ -13020,8 +13157,20 @@ export default function App() {
                   h.proposalName === activeProposal.namaProposal &&
                   (!h.tahun || h.tahun === activeProposal.tahun)
               )}
+              records={records}
+              kpmAuditLogs={kpmAuditLogs}
+              proposalChangeLogs={proposalChangeLogs.filter(
+                (entry) =>
+                  (entry.proposalId && entry.proposalId === activeProposal.id) ||
+                  (entry.proposalName === activeProposal.namaProposal &&
+                    (!entry.tahun || entry.tahun === activeProposal.tahun))
+              )}
+              trashBin={trashBin}
               activeReconcileSnapshot={reconcileSnapshots[activeProposal.id] ?? null}
               onUndoReconcileSnapshot={handleUndoTroubleshootingSnapshot}
+              onSelectKpm={(rec) => openKpmDetail(rec, returnToTab, false, null, true)}
+              onAddManualProposalChange={handleAddManualProposalChange}
+              onUpdateProposalChangeReason={handleUpdateProposalChangeReason}
               canUpdate={hasPermission('update')}
               onBack={() => {
                 navigateRestoreScroll();
@@ -13037,6 +13186,8 @@ export default function App() {
               proposal={activeProposal}
               existingProposals={proposals}
               yearOptions={allKnownYears}
+              reportMeta={proposalReportMetaMap[activeProposal.id]}
+              onSaveProposalReportMeta={handleSaveProposalReportMeta}
               feedback={feedback}
               onDismissFeedback={() => setFeedback(null)}
               onBack={() => {
@@ -13531,6 +13682,8 @@ export default function App() {
             proposalSchemaMissingNotice={proposalSchemaMissingNotice}
             pengelolaBookings={pengelolaBookings}
             onSavePengelolaBookings={handleSavePengelolaBookings}
+            proposalReportMetaMap={proposalReportMetaMap}
+            onSaveProposalReportMeta={handleSaveProposalReportMeta}
               />
             </Suspense>
           </KeepAlivePane>

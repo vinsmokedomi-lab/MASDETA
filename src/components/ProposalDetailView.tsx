@@ -61,6 +61,7 @@ import {
   ScheduleBook,
   ScheduleEventItem,
   SptjmTemplateConfig,
+  TrashRecordItem,
   TroubleshootingReconcileSnapshot,
   WilayahKabKota,
 } from '../types/kpm';
@@ -100,6 +101,10 @@ import {
   shouldAutoIncludeKelurahanColumn,
 } from '../utils/pdfFormatHelpers';
 import { DriveImage } from './DriveImage';
+import {
+  HistoryKpmReasonModal,
+  resolveReasonPreviewForHistoryEntry,
+} from './HistoryKpmReasonModal';
 import { isNativeAppPlatform, useIsDesktopWeb } from '../utils/platform';
 import { useOfflineStatus } from '../contexts/OfflineContext';
 
@@ -163,6 +168,7 @@ interface ProposalDetailViewProps {
   onOpenProposalBuilder?: (proposalId: string) => void;
   proposalChangeLogs?: ProposalChangeLogEntry[];
   kpmAuditLogs?: KpmAuditLogEntry[];
+  trashBin?: TrashRecordItem[];
   onReplaceKpmInProposal?: (params: {
     proposalId: string;
     slotNumber: number;
@@ -217,6 +223,7 @@ export function ProposalDetailView({
   onDismissHighlightEmptySlots,
   proposalChangeLogs = [],
   kpmAuditLogs = [],
+  trashBin = [],
   onReplaceKpmInProposal,
   onAddManualProposalChange,
   onUpdateProposalChangeReason,
@@ -229,6 +236,8 @@ export function ProposalDetailView({
   const firstEmptySlotRef = useRef<HTMLDivElement | null>(null);
   const [confirmUndoOpen, setConfirmUndoOpen] = useState(false);
   const [undoBusy, setUndoBusy] = useState(false);
+  const [selectedHistoryEntry, setSelectedHistoryEntry] =
+    useState<ProposalKpmHistoryEntry | null>(null);
   const [absensiModalOpen, setAbsensiModalOpen] = useState(false);
   const [absensiBusy, setAbsensiBusy] = useState(false);
   const [absensiVariant, setAbsensiVariant] = useState<
@@ -3401,8 +3410,20 @@ export function ProposalDetailView({
                               ? 'Dihapus dari daftar proposal'
                               : 'Didaftarkan masuk ke proposal';
 
+                      const reasonPreview = resolveReasonPreviewForHistoryEntry(
+                        entry,
+                        records,
+                        kpmAuditLogs,
+                        proposalChangeLogs
+                      );
+
                       return (
-                        <div key={entry.id} className="flex items-start gap-3 px-4 py-3">
+                        <button
+                          key={entry.id}
+                          type="button"
+                          onClick={() => setSelectedHistoryEntry(entry)}
+                          className="group flex w-full items-start gap-3 px-4 py-3 text-left transition-colors hover:bg-slate-50/90 focus:bg-slate-50 focus:outline-none"
+                        >
                           <div
                             className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
                               isIncoming
@@ -3419,23 +3440,31 @@ export function ProposalDetailView({
 
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center justify-between gap-2">
-                              <p className="truncate text-sm font-medium text-slate-900">
+                              <span className="truncate text-sm font-semibold text-slate-900 underline-offset-2 group-hover:text-teal-700 group-hover:underline">
                                 {entry.kpmName}
-                              </p>
-                              <span
-                                className={`shrink-0 text-xs font-semibold ${
-                                  isIncoming ? 'text-teal-700' : 'text-amber-700'
-                                }`}
-                              >
-                                {isIncoming ? 'Masuk' : 'Keluar'}
                               </span>
+                              <div className="flex shrink-0 items-center gap-1">
+                                <span
+                                  className={`text-xs font-semibold ${
+                                    isIncoming ? 'text-teal-700' : 'text-amber-700'
+                                  }`}
+                                >
+                                  {isIncoming ? 'Masuk' : 'Keluar'}
+                                </span>
+                                <ChevronRight className="h-3.5 w-3.5 text-slate-400 transition-transform group-hover:translate-x-0.5 group-hover:text-teal-600" />
+                              </div>
                             </div>
                             <p className="mt-0.5 text-xs text-slate-600">{actionSummary}</p>
+                            {reasonPreview && !isIncoming && (
+                              <p className="mt-0.5 line-clamp-1 text-[11px] font-medium text-amber-800">
+                                Alasan: {reasonPreview}
+                              </p>
+                            )}
                             <p className="mt-1 text-xs text-slate-500 tabular-nums">
                               {formatUploadDateTime(entry.timestamp)} · Oleh {entry.actorName}
                             </p>
                           </div>
-                        </div>
+                        </button>
                       );
                     });
                   })()}
@@ -5872,6 +5901,42 @@ export function ProposalDetailView({
           </div>
         </div>
       )}
+
+      <HistoryKpmReasonModal
+        entry={selectedHistoryEntry}
+        proposal={proposal}
+        records={records}
+        kpmAuditLogs={kpmAuditLogs}
+        proposalChangeLogs={proposalChangeLogs}
+        trashBin={trashBin}
+        canUpdate={canUpdate && !isOffline}
+        onClose={() => setSelectedHistoryEntry(null)}
+        onSelectKpm={onSelectKpm}
+        onSaveReasonNote={
+          onUpdateProposalChangeReason || onAddManualProposalChange
+            ? ({ entry: histEntry, existingChangeLogId, reason, matchedRecord }) => {
+                if (existingChangeLogId && onUpdateProposalChangeReason) {
+                  onUpdateProposalChangeReason(existingChangeLogId, reason);
+                } else if (onAddManualProposalChange) {
+                  onAddManualProposalChange({
+                    proposalId: proposal.id,
+                    proposalName: proposal.namaProposal,
+                    tahun: proposal.tahun,
+                    slotNumber: null,
+                    kind: 'kpm_vacated',
+                    oldKpmId: histEntry.kpmId || matchedRecord?.id || undefined,
+                    oldKpmName: histEntry.kpmName,
+                    oldNik: matchedRecord?.nikKtp,
+                    oldItem: matchedRecord?.item,
+                    oldKelurahan: matchedRecord?.kelurahan,
+                    reason,
+                    source: 'manual',
+                  });
+                }
+              }
+            : undefined
+        }
+      />
     </div>
   );
 }

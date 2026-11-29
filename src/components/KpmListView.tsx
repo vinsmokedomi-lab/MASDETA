@@ -107,7 +107,8 @@ interface KpmListViewProps {
   onDeleteRecord: (
     id: string,
     slotHandling?: SlotRemovalMode,
-    deleteAction?: KpmDeleteAction
+    deleteAction?: KpmDeleteAction,
+    reason?: string
   ) => void;
   onToggleAttendance?: (kpmId: string, nextPresent: boolean) => void;
   onBulkUpdateKpms?: (
@@ -2104,11 +2105,11 @@ export function KpmListView({
             pendingDeleteRecord.proposal?.trim()
         )}
         onCancel={() => setPendingDeleteRecord(null)}
-        onConfirm={(slotHandling, deleteAction) => {
+        onConfirm={(slotHandling, deleteAction, reason) => {
           if (!pendingDeleteRecord) return;
           const id = pendingDeleteRecord.id;
           setPendingDeleteRecord(null);
-          onDeleteRecord(id, slotHandling, deleteAction);
+          onDeleteRecord(id, slotHandling, deleteAction, reason);
         }}
       />
 

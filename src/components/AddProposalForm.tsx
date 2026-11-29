@@ -1,6 +1,7 @@
 import { FormEvent, useMemo, useState } from 'react';
 import { AlertCircle, ArrowLeft, Save, X } from 'lucide-react';
 import {
+  DEFAULT_PROPOSAL_PROGRAM_NAME,
   INITIAL_WILAYAH_LIST,
   PROPOSAL_TIPE_OPTIONS,
   TAHUN_OPTIONS,
@@ -18,6 +19,7 @@ import {
   sanitizeDigits,
 } from '../utils/imageProcessor';
 import { PlaceholderSelect } from './FormControls';
+import { ProposalProgramSelector } from './ProposalIntermezzoAlbumEditor';
 import { useIsDesktopWeb } from '../utils/platform';
 import { useOfflineStatus } from '../contexts/OfflineContext';
 
@@ -63,6 +65,7 @@ export function AddProposalForm({
   const [kecamatan, setKecamatan] = useState('');
   const [kelurahan, setKelurahan] = useState('');
   const [jalan, setJalan] = useState('');
+  const [namaProgram, setNamaProgram] = useState(DEFAULT_PROPOSAL_PROGRAM_NAME);
   const [jumlahKpm, setJumlahKpm] = useState('66');
   const [errors, setErrors] = useState<AddProposalErrors>({});
 
@@ -140,6 +143,7 @@ export function AddProposalForm({
       kelurahan,
       jalan: jalan.trim(),
       namaProposal: combinedProposalName,
+      namaProgram: namaProgram.trim() || DEFAULT_PROPOSAL_PROGRAM_NAME,
       jumlahKpm: parsedJumlah,
       status: 'unlocked',
       checklist: {
@@ -413,6 +417,16 @@ export function AddProposalForm({
                   setErrors((prev) => ({ ...prev, duplicate: undefined }));
                 }}
                 className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500"
+              />
+            </div>
+
+            {/* Nama Program */}
+            <div className={!isNativeApp ? 'md:col-span-2' : ''}>
+              <ProposalProgramSelector
+                id="add-prop-nama-program"
+                value={namaProgram}
+                disabled={isOffline}
+                onChange={setNamaProgram}
               />
             </div>
 

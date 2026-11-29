@@ -24,7 +24,11 @@ interface SlotHandlingConfirmModalProps {
   requiresSlotChoice: boolean;
   isBusy?: boolean;
   onCancel: () => void;
-  onConfirm: (slotHandling: SlotRemovalMode, deleteAction?: KpmDeleteAction) => void;
+  onConfirm: (
+    slotHandling: SlotRemovalMode,
+    deleteAction?: KpmDeleteAction,
+    reason?: string
+  ) => void;
 }
 
 type ModalStep = 'disposition' | 'choose' | 'confirm';
@@ -54,12 +58,14 @@ export function SlotHandlingConfirmModal({
   );
   const [selectedDeleteAction, setSelectedDeleteAction] =
     useState<KpmDeleteAction>('database');
+  const [reasonNote, setReasonNote] = useState('');
 
   useEffect(() => {
     if (isOpen) {
       setStep(isDelete ? 'disposition' : requiresSlotChoice ? 'choose' : 'confirm');
       setSelectedMode(requiresSlotChoice ? 'vacate' : 'collapse');
       setSelectedDeleteAction('database');
+      setReasonNote('');
     }
   }, [isOpen, isDelete, requiresSlotChoice]);
 
@@ -442,6 +448,30 @@ export function SlotHandlingConfirmModal({
               </div>
             )}
 
+            {(hasOriginProposal || isDelete) && (
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="slot-confirm-reason-input"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  Alasan Dikeluarkan / Dipindahkan{' '}
+                  <span className="font-normal text-slate-400">(Opsional)</span>
+                </label>
+                <textarea
+                  id="slot-confirm-reason-input"
+                  rows={2}
+                  disabled={actionsDisabled}
+                  value={reasonNote}
+                  onChange={(e) => setReasonNote(e.target.value)}
+                  placeholder="Contoh: Mengundurkan diri, pindah domisili, ganda KK, tidak lolos DTSEN..."
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-teal-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/20 disabled:opacity-60"
+                />
+                <p className="text-[11px] text-slate-500">
+                  Alasan ini akan tersimpan dan dapat dilihat saat mengklik nama KPM di Rekam Jejak.
+                </p>
+              </div>
+            )}
+
             <div className="flex items-center gap-2.5">
               <button
                 type="button"
@@ -464,7 +494,11 @@ export function SlotHandlingConfirmModal({
                 type="button"
                 disabled={actionsDisabled}
                 onClick={() =>
-                  onConfirm(selectedMode, isDelete ? selectedDeleteAction : undefined)
+                  onConfirm(
+                    selectedMode,
+                    isDelete ? selectedDeleteAction : undefined,
+                    reasonNote.trim() || undefined
+                  )
                 }
                 className={`inline-flex min-h-[44px] flex-1 items-center justify-center rounded-xl px-4 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50 ${confirmBtnClass}`}
               >
