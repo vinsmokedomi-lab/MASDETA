@@ -528,6 +528,11 @@ async function startServer() {
     5 * 60 * 1000,
     'Terlalu banyak permintaan verifikasi QR. Silakan tunggu sejenak.'
   );
+  const smartCropRateLimiter = createRateLimiter(
+    260,
+    10 * 60 * 1000,
+    'Terlalu banyak permintaan auto-adjust foto dalam waktu singkat. Tunggu beberapa saat lalu lanjutkan.'
+  );
 
   const app = express();
   app.use(express.json({ limit: '50mb' }));
@@ -543,6 +548,95 @@ async function startServer() {
   });
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
+  });
+
+  const isAllowedImageProxyUrl = (rawUrl: string): URL | null => {
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol !== 'https:') return null;
+      const host = parsed.hostname.toLowerCase();
+      const allowed =
+        host === 'drive.google.com' ||
+        host === 'drive.usercontent.google.com' ||
+        host === 'docs.google.com' ||
+        host === 'upload.wikimedia.org' ||
+        host.endsWith('.googleusercontent.com') ||
+        host.endsWith('.usercontent.google.com') ||
+        host.endsWith('.ggpht.com') ||
+        host.endsWith('.supabase.co');
+      return allowed ? parsed : null;
+    } catch {
+      return null;
+    }
+  };
+
+  app.get('/api/proxy-image', async (req: Request, res: Response) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    const targetUrl = isAllowedImageProxyUrl(rawUrl);
+    if (!targetUrl) {
+      res.status(400).json({ error: 'URL gambar tidak valid atau domain tidak diizinkan.' });
+      return;
+    }
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 15_000);
+    try {
+      let currentUrl = targetUrl.toString();
+      let upstream: globalThis.Response | null = null;
+      for (let hop = 0; hop < 6; hop += 1) {
+        const resp = await fetch(currentUrl, {
+          method: 'GET',
+          redirect: 'manual',
+          signal: controller.signal,
+          headers: {
+            Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+            'User-Agent': 'MASDETA-PDF-Proxy/1.0',
+          },
+        });
+        if (resp.status >= 300 && resp.status < 400) {
+          const location = resp.headers.get('location');
+          if (!location) {
+            upstream = resp;
+            break;
+          }
+          const nextUrl = new URL(location, currentUrl).toString();
+          if (!isAllowedImageProxyUrl(nextUrl)) {
+            res.status(403).json({ error: 'Redirect gambar mengarah ke domain tidak diizinkan.' });
+            return;
+          }
+          currentUrl = nextUrl;
+          continue;
+        }
+        upstream = resp;
+        break;
+      }
+
+      if (!upstream || !upstream.ok) {
+        res.status(upstream?.status || 502).json({ error: 'Gagal memuat gambar dari sumber.' });
+        return;
+      }
+
+      const contentType = (upstream.headers.get('content-type') || '').toLowerCase();
+      if (!contentType.startsWith('image/') && contentType !== 'application/octet-stream') {
+        res.status(415).json({ error: 'Respons bukan berkas gambar.' });
+        return;
+      }
+
+      const arrayBuf = await upstream.arrayBuffer();
+      if (!arrayBuf || arrayBuf.byteLength === 0 || arrayBuf.byteLength > 15 * 1024 * 1024) {
+        res.status(413).json({ error: 'Ukuran gambar tidak valid atau melebihi batas 15 MB.' });
+        return;
+      }
+
+      res.setHeader('Content-Type', contentType.startsWith('image/') ? contentType : 'image/jpeg');
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.status(200).send(Buffer.from(arrayBuf));
+    } catch {
+      res.status(504).json({ error: 'Waktu tunggu memuat gambar habis.' });
+    } finally {
+      clearTimeout(timeoutId);
+    }
   });
 
   const server = http.createServer(app);
@@ -1702,8 +1796,11 @@ async function startServer() {
       }
       return (
         host === 'drive.google.com' ||
+        host === 'drive.usercontent.google.com' ||
         host === 'docs.google.com' ||
         host.endsWith('.googleusercontent.com') ||
+        host.endsWith('.usercontent.google.com') ||
+        host.endsWith('.ggpht.com') ||
         host.endsWith('.supabase.co')
       );
     } catch {
@@ -1741,7 +1838,8 @@ async function startServer() {
     const candidates: string[] = [];
     const fileId = typeof desc.fileId === 'string' ? desc.fileId.trim() : '';
     if (fileId && /^[A-Za-z0-9_-]{10,120}$/.test(fileId)) {
-      candidates.push(`https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=w1600`);
+      candidates.push(`https://lh3.googleusercontent.com/d/${encodeURIComponent(fileId)}=w1200`);
+      candidates.push(`https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=w1400`);
       candidates.push(`https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileId)}`);
     }
     if (typeof desc.url === 'string' && isAllowedOcrImageUrl(desc.url.trim())) {
@@ -1990,6 +2088,182 @@ async function startServer() {
 
       res.status(500).json({
         error: 'Terjadi gangguan saat memindai foto KTP & KK. Pastikan gambar jelas lalu coba lagi.',
+      });
+    }
+  });
+
+  app.post('/api/report/smart-crop', smartCropRateLimiter, async (req: Request, res: Response) => {
+    const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+    if (!apiKey) {
+      res.status(503).json({
+        error:
+          'Fitur Auto-Adjust Foto belum aktif karena GEMINI_API_KEY belum terpasang di Settings > Secrets.',
+      });
+      return;
+    }
+
+    const photoRaw = req.body?.photo;
+    const kind = req.body?.kind === 'intermezzo' ? 'intermezzo' : 'kpm';
+    const label = typeof req.body?.label === 'string' ? req.body.label.trim().slice(0, 80) : 'Dokumentasi';
+    if (!photoRaw || typeof photoRaw !== 'object') {
+      res.status(400).json({ error: 'Data foto tidak valid untuk dianalisis.' });
+      return;
+    }
+
+    try {
+      const imagePart = await resolveImagePartForOcr(photoRaw, label || 'Laporan');
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: {
+          headers: {
+            'User-Agent': 'aistudio-build',
+          },
+        },
+      });
+
+      const promptText =
+        kind === 'intermezzo'
+          ? [
+              'Tentukan area crop / mini-zoom paling rapi dan bersih untuk foto dokumentasi kegiatan bantuan sosial ini dalam koordinat ternormalisasi skala 0 sampai 1000 (ymin, xmin, ymax, xmax).',
+              'ATURAN KETAT:',
+              '1. Pertahankan UTUH seluruh peserta utama, penerima bantuan, spanduk kegiatan (jika berada di tengah), dan seluruh barang bantuan tanpa memotong kepala, wajah, atau ujung barang.',
+              '2. Pangkas tepi kiri, kanan, atas, atau bawah yang berisi area kosong berlebihan, plafon/lantai kosong terlalu luas, perabot tidak relevan, atau orang lewat di pinggir frame.',
+              '3. Sisakan ruang napas 25-45 unit (2.5%-4.5%) di setiap sisi subjek utama.',
+              '4. Jaga ukuran area minimal lebar >= 450 dan tinggi >= 450. Jika foto sudah bersih dan dekat, kembalikan area mendekati penuh (0, 0, 1000, 1000).',
+            ].join('\n')
+          : [
+              'Kamu adalah editor tata letak Laporan Dokumentasi Foto Bantuan Sosial Dinas Sosial. Tugasmu menentukan kotak crop / mini-zoom (ymin, xmin, ymax, xmax pada skala 0-1000) agar foto KPM terlihat lebih bersih, dekat, dan fokus pada subjek utama.',
+              'ATURAN WAJIB:',
+              '1. SUBJEK UTAMA YANG TIDAK BOLEH TERPOTONG:',
+              '   - Penerima bantuan (KPM): dari bagian atas kepala/hijab (tambah ruang napas 30-45 unit di atas kepala), wajah, bahu, tangan, dan kertas/papan nomor identitas bertuliskan "DINSOS ...".',
+              '   - SELURUH BARANG BANTUAN milik penerima (kompor, oven, rak oven, blender, mixer, panci, teko, termos nasi/es, mesin cuci, mesin jahit, kipas, tenda, peralatan tukang/tebas, tas/kantong bantuan, dsb.).',
+              '2. ATURAN KHUSUS BAGIAN BAWAH (KAKI vs BARANG DI LANTAI):',
+              '   - Periksa lantai di bagian bawah foto dengan cermat: apakah ada BARANG BANTUAN yang diletakkan langsung di lantai (misalnya termos nasi/es hijau, ember, kompor, kardus bantuan, mesin cuci, atau barang paket bantuan lainnya)?',
+              '   - Jika ADA barang bantuan di lantai -> set hasFloorItem = true, dan WAJIB sertakan seluruh barang di lantai secara utuh hingga sisi paling bawah barang + ruang napas ~20-35 unit.',
+              '   - Jika TIDAK ADA barang bantuan di lantai (semua barang ada di meja/kursi/rak/oven stand atau dipegang, sedangkan bagian bawah hanya kaki/sepatu KPM, lantai ubin kosong, atau barang bekas/sampah di pojok) -> set hasFloorItem = false. Bagian kaki/sepatu KPM TIDAK HARUS terlihat; pangkas lantai kosong/kaki secara rapi (misalnya berhenti di sekitar lutut/betis atau batas bawah meja/rak barang bantuan) agar fokus lebih dekat dan bersih.',
+              '3. PEMANGKASAN TEPI TIDAK PERLU (MINI-ZOOM):',
+              '   - Pangkas distraksi di tepi kiri, kanan, dan atas: lemari/perabot rumah di pinggir, orang lain yang duduk/berdiri di samping, rak gudang, pipa/besi, kantong plastik/sampah di pojok, kursi kosong di pinggir, atau dinding/plafon kosong yang terlalu lebar.',
+              '   - Jika ada spanduk "SERAH TERIMA..." di belakang, cukup ambil bagian belakang subjek agar tetap rapi; JANGAN mempertahankan tepi kiri/kanan spanduk bila membuat latar gudang/berantakan di luar spanduk ikut masuk terlalu banyak.',
+              '4. AMAN & PROPORSIONAL (ANTI-OVERCROP):',
+              '   - Sisakan ruang napas 25-45 unit di kiri, kanan, atas, dan bawah subjek utama.',
+              '   - Jangan pernah memotong terlalu ekstrem: lebar (xmax - xmin) minimal 420 dan tinggi (ymax - ymin) minimal 420.',
+              '   - Jika foto sudah bersih, dekat, dan tidak ada tepi mengganggu, kembalikan area mendekati penuh (0, 0, 1000, 1000).',
+            ].join('\n');
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: { parts: [imagePart, { text: promptText }] },
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              ymin: {
+                type: Type.INTEGER,
+                description: 'Batas atas kotak crop bersih pada skala 0-1000',
+              },
+              xmin: {
+                type: Type.INTEGER,
+                description: 'Batas kiri kotak crop bersih pada skala 0-1000',
+              },
+              ymax: {
+                type: Type.INTEGER,
+                description: 'Batas bawah kotak crop bersih pada skala 0-1000',
+              },
+              xmax: {
+                type: Type.INTEGER,
+                description: 'Batas kanan kotak crop bersih pada skala 0-1000',
+              },
+              hasFloorItem: {
+                type: Type.BOOLEAN,
+                description: 'True jika ada barang bantuan di lantai yang harus dijaga utuh',
+              },
+              reason: {
+                type: Type.STRING,
+                description: 'Penjelasan sangat singkat hasil crop (maks 8 kata, Bahasa Indonesia)',
+              },
+            },
+            required: ['ymin', 'xmin', 'ymax', 'xmax', 'hasFloorItem', 'reason'],
+          },
+        },
+      });
+
+      const rawText = (response.text || '').trim();
+      const parsed = JSON.parse(rawText || '{}') as {
+        ymin?: number;
+        xmin?: number;
+        ymax?: number;
+        xmax?: number;
+        hasFloorItem?: boolean;
+        reason?: string;
+      };
+
+      const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
+      let xmin = clamp(Number(parsed.xmin ?? 0), 0, 580) / 1000;
+      let ymin = clamp(Number(parsed.ymin ?? 0), 0, 580) / 1000;
+      let xmax = clamp(Number(parsed.xmax ?? 1000), 420, 1000) / 1000;
+      let ymax = clamp(Number(parsed.ymax ?? 1000), 420, 1000) / 1000;
+
+      if (xmax - xmin < 0.42) {
+        const cx = (xmin + xmax) / 2;
+        xmin = clamp(cx - 0.21, 0, 0.58);
+        xmax = clamp(xmin + 0.42, 0.42, 1);
+      }
+      if (ymax - ymin < 0.42) {
+        const cy = (ymin + ymax) / 2;
+        ymin = clamp(cy - 0.21, 0, 0.58);
+        ymax = clamp(ymin + 0.42, 0.42, 1);
+      }
+
+      let x = Number(xmin.toFixed(4));
+      let y = Number(ymin.toFixed(4));
+      let w = Number(clamp(xmax - xmin, 0.42, 1 - x).toFixed(4));
+      let h = Number(clamp(ymax - ymin, 0.42, 1 - y).toFixed(4));
+
+      // Jika area crop hampir penuh (>96% lebar & tinggi), rapikan sebagai utuh tanpa micro-crop
+      if (x <= 0.02 && y <= 0.02 && w >= 0.96 && h >= 0.96) {
+        x = 0;
+        y = 0;
+        w = 1;
+        h = 1;
+      }
+
+      res.json({
+        crop: {
+          x,
+          y,
+          w,
+          h,
+          hasFloorItem: Boolean(parsed.hasFloorItem),
+          reason:
+            typeof parsed.reason === 'string' && parsed.reason.trim()
+              ? parsed.reason.trim().slice(0, 90)
+              : parsed.hasFloorItem
+                ? 'Fokus KPM & barang di lantai dijaga'
+                : 'Fokus KPM & barang, tepi dirapikan',
+          source: 'auto',
+          updatedAt: new Date().toISOString(),
+        },
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/API_KEY_INVALID|PERMISSION_DENIED|403|401/i.test(msg)) {
+        res.status(403).json({
+          error:
+            'Kunci API Gemini tidak valid atau belum memiliki izin. Periksa GEMINI_API_KEY pada panel Settings > Secrets.',
+        });
+        return;
+      }
+      if (/RESOURCE_EXHAUSTED|429/i.test(msg)) {
+        res.status(429).json({
+          error:
+            'Kuota pemindaian AI sedang penuh. Tunggu beberapa detik lalu lanjutkan Auto-Adjust foto yang tersisa.',
+        });
+        return;
+      }
+      res.status(502).json({
+        error: msg || 'Gagal menganalisis foto untuk Auto-Adjust.',
       });
     }
   });

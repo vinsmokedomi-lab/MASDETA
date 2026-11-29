@@ -777,9 +777,28 @@ export const DEFAULT_PROPOSAL_REPORT_ALBUM: ProposalReportAlbum = {
   otherPhotos: [],
 };
 
+export interface PhotoSmartCropBox {
+  /** Normalized 0..1 coordinates of the clean zoomed-in crop rectangle on the original photo */
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  /** True if an aid item is placed on the floor and was preserved in frame */
+  hasFloorItem?: boolean;
+  /** Short Indonesian summary of the framing decision */
+  reason?: string;
+  /** Signature of the photo file (fileId/uploadedAt/name) so re-uploads invalidate stale crop */
+  photoSig?: string;
+  /** Whether detected automatically by MASDETA or manually fine-tuned */
+  source?: 'auto' | 'manual';
+  updatedAt?: string;
+}
+
 export interface ProposalReportMetaEntry {
   namaProgram?: string;
   album?: ProposalReportAlbum;
+  photoCrops?: Record<string, PhotoSmartCropBox>;
+  autoAdjustEnabled?: boolean;
   updatedAt?: string;
 }
 

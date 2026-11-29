@@ -16,6 +16,7 @@ import {
   ItemBantuan,
   KpmDocumentFile,
   KpmRecord,
+  PhotoSmartCropBox,
   ProposalBastMap,
   ProposalChangeLogEntry,
   ProposalRecord,
@@ -60,6 +61,7 @@ import {
   getPendingPhotoDataUrlByDoc,
   isLocalPendingDocument,
 } from './photoUploadManager';
+import { extractDriveFileId } from '../services/driveManager';
 import type { TroubleshootingReconcileResult } from './troubleshootingReconciler';
 import {
   RabCalculatedSummary,
@@ -1154,7 +1156,86 @@ interface LoadedPdfImage {
   height: number;
 }
 
-function loadSingleImageForPdf(url: string, timeoutMs = 2400): Promise<LoadedPdfImage | null> {
+function appendPdfCorsCacheBuster(url: string, nonce: string): string {
+  if (!url || url.startsWith('data:') || url.startsWith('blob:')) return url;
+  if (typeof window !== 'undefined' && url.startsWith(window.location.origin)) return url;
+  try {
+    const parsed = new URL(url);
+    parsed.searchParams.set('_pdfcors', nonce);
+    return parsed.toString();
+  } catch {
+    return `${url}${url.includes('?') ? '&' : '?'}_pdfcors=${encodeURIComponent(nonce)}`;
+  }
+}
+
+export function normalizePhotoSmartCropBox(
+  crop?: PhotoSmartCropBox | null
+): PhotoSmartCropBox | null {
+  if (!crop || typeof crop !== 'object') return null;
+  const x = Number(crop.x);
+  const y = Number(crop.y);
+  const w = Number(crop.w);
+  const h = Number(crop.h);
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(w) || !Number.isFinite(h)) {
+    return null;
+  }
+  const safeX = Math.max(0, Math.min(0.65, x));
+  const safeY = Math.max(0, Math.min(0.65, y));
+  const safeW = Math.max(0.3, Math.min(1 - safeX, w));
+  const safeH = Math.max(0.3, Math.min(1 - safeY, h));
+  if (safeX <= 0.005 && safeY <= 0.005 && safeW >= 0.99 && safeH >= 0.99) {
+    return null;
+  }
+  return {
+    ...crop,
+    x: safeX,
+    y: safeY,
+    w: safeW,
+    h: safeH,
+  };
+}
+
+function drawImageElementToPdfJpeg(
+  img: HTMLImageElement,
+  maxDim = 1200,
+  crop?: PhotoSmartCropBox | null
+): LoadedPdfImage | null {
+  try {
+    const natW = img.naturalWidth || 600;
+    const natH = img.naturalHeight || 800;
+    const activeCrop = normalizePhotoSmartCropBox(crop);
+    const sx = activeCrop ? Math.max(0, Math.round(natW * activeCrop.x)) : 0;
+    const sy = activeCrop ? Math.max(0, Math.round(natH * activeCrop.y)) : 0;
+    const sw = activeCrop
+      ? Math.max(1, Math.min(natW - sx, Math.round(natW * activeCrop.w)))
+      : natW;
+    const sh = activeCrop
+      ? Math.max(1, Math.min(natH - sy, Math.round(natH * activeCrop.h)))
+      : natH;
+
+    const scale = Math.min(1, maxDim / Math.max(sw, sh));
+    const cw = Math.max(1, Math.round(sw * scale));
+    const ch = Math.max(1, Math.round(sh * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = cw;
+    canvas.height = ch;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, cw, ch);
+    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, cw, ch);
+    const jpegDataUrl = canvas.toDataURL('image/jpeg', 0.9);
+    return { dataUrl: jpegDataUrl, format: 'JPEG', width: cw, height: ch };
+  } catch {
+    return null;
+  }
+}
+
+function loadSingleImageForPdf(
+  url: string,
+  timeoutMs = 8500,
+  crop?: PhotoSmartCropBox | null
+): Promise<LoadedPdfImage | null> {
   return new Promise((resolve) => {
     if (!url || typeof window === 'undefined') {
       resolve(null);
@@ -1182,35 +1263,13 @@ function loadSingleImageForPdf(url: string, timeoutMs = 2400): Promise<LoadedPdf
     const timer = window.setTimeout(() => finish(null), timeoutMs);
     const img = new Image();
     const isSameOrigin = resolvedUrl.startsWith(window.location.origin);
-    if (!resolvedUrl.startsWith('data:') && !isSameOrigin) {
+    if (!resolvedUrl.startsWith('data:') && !resolvedUrl.startsWith('blob:') && !isSameOrigin) {
       img.crossOrigin = 'anonymous';
     }
     img.referrerPolicy = 'no-referrer';
 
     img.onload = () => {
-      try {
-        const w = img.naturalWidth || 600;
-        const h = img.naturalHeight || 800;
-        const maxDim = 900;
-        const scale = Math.min(1, maxDim / Math.max(w, h));
-        const cw = Math.max(1, Math.round(w * scale));
-        const ch = Math.max(1, Math.round(h * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = cw;
-        canvas.height = ch;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          finish(null);
-          return;
-        }
-        ctx.fillStyle = '#FFFFFF';
-        ctx.fillRect(0, 0, cw, ch);
-        ctx.drawImage(img, 0, 0, cw, ch);
-        const jpegDataUrl = canvas.toDataURL('image/jpeg', 0.9);
-        finish({ dataUrl: jpegDataUrl, format: 'JPEG', width: cw, height: ch });
-      } catch {
-        finish(null);
-      }
+      finish(drawImageElementToPdfJpeg(img, 1200, crop));
     };
 
     img.onerror = () => finish(null);
@@ -1218,31 +1277,193 @@ function loadSingleImageForPdf(url: string, timeoutMs = 2400): Promise<LoadedPdf
   });
 }
 
-async function resolveKpmPortraitForPdf(docFile?: KpmDocumentFile): Promise<LoadedPdfImage | null> {
+async function fetchImageBlobForPdf(
+  url: string,
+  timeoutMs = 9500,
+  crop?: PhotoSmartCropBox | null
+): Promise<LoadedPdfImage | null> {
+  if (!url || typeof window === 'undefined' || typeof fetch !== 'function') return null;
+  if (url.startsWith('data:') || url.startsWith('blob:')) {
+    return loadSingleImageForPdf(url, timeoutMs, crop);
+  }
+
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = window.setTimeout(() => controller?.abort(), timeoutMs);
+  let objectUrl = '';
+
+  try {
+    const isSameOrigin =
+      (url.startsWith('/') && !url.startsWith('//')) || url.startsWith(window.location.origin);
+    const resp = await fetch(url, {
+      method: 'GET',
+      mode: isSameOrigin ? 'same-origin' : 'cors',
+      cache: 'no-store',
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+      signal: controller?.signal,
+    });
+    if (!resp.ok) return null;
+    const ct = (resp.headers.get('content-type') || '').toLowerCase();
+    if (ct && !ct.startsWith('image/') && ct !== 'application/octet-stream') {
+      return null;
+    }
+    const blob = await resp.blob();
+    if (!blob || blob.size < 64) return null;
+    objectUrl = URL.createObjectURL(blob);
+    return await loadSingleImageForPdf(objectUrl, Math.min(timeoutMs, 8000), crop);
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timer);
+    if (objectUrl) {
+      URL.revokeObjectURL(objectUrl);
+    }
+  }
+}
+
+let cachedServerProxySupport: boolean | null = null;
+
+function canUseServerImageProxy(): boolean {
+  if (cachedServerProxySupport === false) return false;
+  if (typeof window === 'undefined') return false;
+  if (Capacitor.isNativePlatform()) return false;
+  const proto = window.location.protocol;
+  return proto === 'https:' || proto === 'http:';
+}
+
+async function fetchViaServerImageProxy(
+  targetUrl: string,
+  timeoutMs = 12_000,
+  crop?: PhotoSmartCropBox | null
+): Promise<LoadedPdfImage | null> {
+  if (!canUseServerImageProxy() || !targetUrl.startsWith('https://')) return null;
+  if (typeof fetch !== 'function') return null;
+
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = window.setTimeout(() => controller?.abort(), timeoutMs);
+  let objectUrl = '';
+
+  try {
+    const proxyUrl = `/api/proxy-image?url=${encodeURIComponent(targetUrl)}`;
+    const resp = await fetch(proxyUrl, {
+      method: 'GET',
+      mode: 'same-origin',
+      cache: 'no-store',
+      signal: controller?.signal,
+    });
+    const ct = (resp.headers.get('content-type') || '').toLowerCase();
+    // Jika deployment statis (mis. SPA fallback index.html atau 404/405), nonaktifkan proxy agar tidak memperlambat ekspor
+    if (resp.status === 404 || resp.status === 405 || ct.includes('text/html')) {
+      cachedServerProxySupport = false;
+      return null;
+    }
+    cachedServerProxySupport = true;
+    if (!resp.ok) return null;
+    if (ct && !ct.startsWith('image/') && ct !== 'application/octet-stream') return null;
+    const blob = await resp.blob();
+    if (!blob || blob.size < 64) return null;
+    objectUrl = URL.createObjectURL(blob);
+    return await loadSingleImageForPdf(objectUrl, Math.min(timeoutMs, 8500), crop);
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timer);
+    if (objectUrl) {
+      URL.revokeObjectURL(objectUrl);
+    }
+  }
+}
+
+async function resolveKpmPortraitForPdf(
+  docFile?: KpmDocumentFile,
+  options?: { forceRetry?: boolean; crop?: PhotoSmartCropBox | null }
+): Promise<LoadedPdfImage | null> {
   if (!docFile) return null;
+  const crop = options?.crop || null;
 
   if (isLocalPendingDocument(docFile)) {
     const pendingDataUrl = await getPendingPhotoDataUrlByDoc(docFile).catch(() => null);
     if (pendingDataUrl) {
-      const loadedPending = await loadSingleImageForPdf(pendingDataUrl);
+      const loadedPending = await loadSingleImageForPdf(pendingDataUrl, 9000, crop);
       if (loadedPending) return loadedPending;
     }
   }
 
-  const candidates = Array.from(
+  if (docFile.dataUrl && docFile.dataUrl.startsWith('data:image/')) {
+    const loadedInline = await loadSingleImageForPdf(docFile.dataUrl, 9000, crop);
+    if (loadedInline) return loadedInline;
+  }
+
+  const directUrl = getDocumentDirectUrl(docFile);
+  const thumbUrl = getDocumentThumbnailUrl(docFile);
+  const fileId = extractDriveFileId(
+    docFile.fileId || directUrl || thumbUrl || docFile.viewUrl || docFile.dataUrl
+  );
+
+  // Urutkan kandidat URL paling ramah CORS terlebih dahulu:
+  // lh3.googleusercontent.com/d/<id>=w1400 memberi gambar langsung ukuran besar
+  // tanpa bentrok dengan cache non-CORS <img> milik DriveImage.
+  const remoteCandidates = Array.from(
     new Set(
       [
-        docFile.dataUrl && docFile.dataUrl.startsWith('data:image/') ? docFile.dataUrl : '',
-        getDocumentDirectUrl(docFile),
-        getDocumentThumbnailUrl(docFile),
+        fileId ? `https://lh3.googleusercontent.com/d/${encodeURIComponent(fileId)}=w1600` : '',
+        fileId ? `https://lh3.googleusercontent.com/d/${encodeURIComponent(fileId)}=s1200` : '',
+        thumbUrl && !thumbUrl.startsWith('data:') ? thumbUrl : '',
+        fileId
+          ? `https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=w1600`
+          : '',
+        directUrl && !directUrl.startsWith('data:') ? directUrl : '',
       ].filter(Boolean)
     )
   );
 
-  for (const url of candidates) {
-    const loaded = await loadSingleImageForPdf(url);
+  if (remoteCandidates.length === 0) return null;
+
+  const timeoutMs = options?.forceRetry ? 13_000 : 9000;
+  const nonce = options?.forceRetry ? `r${Date.now()}` : '1';
+
+  // Tahap 1: Coba fetch CORS langsung pada kandidat utama (cepat jika CORS diizinkan)
+  const primaryDirect = await fetchImageBlobForPdf(remoteCandidates[0], timeoutMs, crop);
+  if (primaryDirect) return primaryDirect;
+
+  // Tahap 2: Jika berada di web dengan server Express, langsung gunakan proxy same-origin
+  // (/api/proxy-image) yang kebal CORS & cache-poisoning Google Drive
+  if (canUseServerImageProxy()) {
+    const proxyTargets = Array.from(
+      new Set(
+        [
+          remoteCandidates[0],
+          fileId
+            ? `https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=w1600`
+            : '',
+          directUrl && !directUrl.startsWith('data:') ? directUrl : '',
+        ].filter(Boolean)
+      )
+    );
+    for (const targetUrl of proxyTargets) {
+      const proxied = await fetchViaServerImageProxy(
+        targetUrl,
+        options?.forceRetry ? 15_000 : 12_000,
+        crop
+      );
+      if (proxied) return proxied;
+      if (cachedServerProxySupport === false) break;
+    }
+  }
+
+  // Tahap 3: Fallback fetch CORS untuk kandidat lainnya (mis. di hosting statis / Capacitor)
+  for (const url of remoteCandidates.slice(1)) {
+    const loaded = await fetchImageBlobForPdf(url, timeoutMs, crop);
     if (loaded) return loaded;
   }
+
+  // Tahap 4: Fallback <img> crossOrigin="anonymous" dengan query cache-buster unik
+  for (const url of remoteCandidates) {
+    const bustedUrl = appendPdfCorsCacheBuster(url, nonce);
+    const loaded = await loadSingleImageForPdf(bustedUrl, timeoutMs, crop);
+    if (loaded) return loaded;
+  }
+
   return null;
 }
 
@@ -8951,6 +9172,16 @@ export const LAPORAN_F4_PORTRAIT_MARGINS_MM = {
   left: 20,
 } as const;
 
+export const LAPORAN_F4_LANDSCAPE_WIDTH_MM = 330;
+export const LAPORAN_F4_LANDSCAPE_HEIGHT_MM = 215;
+export const LAPORAN_F4_LANDSCAPE_MARGINS_MM = {
+  top: 15,
+  bottom: 15,
+  right: 15,
+  left: 20,
+} as const;
+
+export type LaporanOrientation = 'portrait' | 'landscape';
 export type LaporanKpmLabelFormat = 'number_name' | 'number_name_item' | 'number_only';
 export type LaporanClosingPlacement = 'fill_last_page' | 'new_page';
 
@@ -9218,6 +9449,21 @@ export function formatLaporanKpmHeaderParts(
   return { prefix, suffix: ` - ${cleanName}` };
 }
 
+export function getReportPhotoCropKey(cell: LaporanGridCell): string {
+  if (cell.kind === 'kpm') return `kpm:${cell.record.id}`;
+  if (cell.kind === 'intermezzo') return `album:${cell.photo.id}`;
+  return '';
+}
+
+export function getReportPhotoSignature(file?: KpmDocumentFile | null): string {
+  if (!file) return '';
+  return [file.fileId, file.uploadedAt, file.directUrl, file.fileName]
+    .map((v) => String(v || '').trim())
+    .filter(Boolean)
+    .join('|')
+    .slice(0, 140);
+}
+
 export interface ExportLaporanDokumentasiPortraitOptions {
   proposal: ProposalRecord;
   pages: LaporanPageDefinition[];
@@ -9225,9 +9471,12 @@ export interface ExportLaporanDokumentasiPortraitOptions {
   lokasiName: string;
   kecamatanKota: string;
   tahun: string;
+  orientation?: LaporanOrientation;
   kopConfig?: Partial<LaporanKopConfig>;
   kpmLabelFormat?: LaporanKpmLabelFormat;
   showIntermezzoCaption?: boolean;
+  photoCrops?: Record<string, PhotoSmartCropBox>;
+  applySmartCrop?: boolean;
   fileName?: string;
   onProgress?: (done: number, total: number) => void;
 }
@@ -9239,9 +9488,12 @@ export async function exportLaporanDokumentasiPortraitPdf({
   lokasiName,
   kecamatanKota,
   tahun,
+  orientation = 'portrait',
   kopConfig,
   kpmLabelFormat = 'number_name',
   showIntermezzoCaption = false,
+  photoCrops,
+  applySmartCrop = true,
   fileName,
   onProgress,
 }: ExportLaporanDokumentasiPortraitOptions): Promise<{
@@ -9249,6 +9501,9 @@ export async function exportLaporanDokumentasiPortraitPdf({
   openedNative: boolean;
   pageCount: number;
   photoLoadedCount: number;
+  expectedPhotoCount: number;
+  failedPhotoCount: number;
+  orientation: LaporanOrientation;
 }> {
   if (pages.length === 0) {
     throw new Error('Tidak ada halaman foto yang siap dicetak ke PDF Laporan.');
@@ -9259,18 +9514,35 @@ export async function exportLaporanDokumentasiPortraitPdf({
     ...kopConfig,
   };
 
-  // Kumpulkan semua tugas muat foto unik
+  // Kumpulkan semua tugas muat foto unik beserta kotak auto-adjust crop jika aktif
   interface PhotoLoadTask {
     cellId: string;
     docFile: KpmDocumentFile;
+    crop: PhotoSmartCropBox | null;
   }
   const tasks: PhotoLoadTask[] = [];
+  let totalKpmCells = 0;
   for (const page of pages) {
     for (const cell of page.cells) {
+      const cropKey = getReportPhotoCropKey(cell);
+      const rawCrop = applySmartCrop && cropKey && photoCrops ? photoCrops[cropKey] : null;
       if (cell.kind === 'intermezzo' && cell.photo.file && hasRenderableMedia(cell.photo.file)) {
-        tasks.push({ cellId: cell.id, docFile: cell.photo.file });
-      } else if (cell.kind === 'kpm' && cell.file && hasRenderableMedia(cell.file)) {
-        tasks.push({ cellId: cell.id, docFile: cell.file });
+        const sig = getReportPhotoSignature(cell.photo.file);
+        const validCrop =
+          rawCrop && (!rawCrop.photoSig || rawCrop.photoSig === sig)
+            ? normalizePhotoSmartCropBox(rawCrop)
+            : null;
+        tasks.push({ cellId: cell.id, docFile: cell.photo.file, crop: validCrop });
+      } else if (cell.kind === 'kpm') {
+        totalKpmCells += 1;
+        if (cell.file && hasRenderableMedia(cell.file)) {
+          const sig = getReportPhotoSignature(cell.file);
+          const validCrop =
+            rawCrop && (!rawCrop.photoSig || rawCrop.photoSig === sig)
+              ? normalizePhotoSmartCropBox(rawCrop)
+              : null;
+          tasks.push({ cellId: cell.id, docFile: cell.file, crop: validCrop });
+        }
       }
     }
   }
@@ -9278,63 +9550,73 @@ export async function exportLaporanDokumentasiPortraitPdf({
   const totalToLoad = tasks.length + 1; // +1 untuk logo kop
   let doneCount = 0;
 
-  // Muat logo Pemprov Kalbar
-  const kopLogo = effectiveKop.logoUrl
-    ? await loadSingleImageForPdf(effectiveKop.logoUrl, 8000)
-    : null;
+  // Muat logo Pemprov Kalbar (anti-CORS cache + proxy fallback)
+  let kopLogo: LoadedPdfImage | null = null;
+  if (effectiveKop.logoUrl) {
+    kopLogo =
+      (await fetchImageBlobForPdf(effectiveKop.logoUrl, 9000)) ||
+      (await fetchViaServerImageProxy(effectiveKop.logoUrl, 10_000)) ||
+      (await loadSingleImageForPdf(effectiveKop.logoUrl, 9000));
+  }
   doneCount += 1;
   onProgress?.(doneCount, totalToLoad);
 
   // Muat seluruh foto intermezzo & foto penerima KPM dalam batch 4
   const loadedImages = new Map<string, LoadedPdfImage | null>();
   let photoLoadedCount = 0;
+  const failedTasks: PhotoLoadTask[] = [];
   const BATCH_SIZE = 4;
   for (let i = 0; i < tasks.length; i += BATCH_SIZE) {
     const batch = tasks.slice(i, i + BATCH_SIZE);
     const results = await Promise.all(
       batch.map(async (task) => {
-        const img = await resolveKpmPortraitForPdf(task.docFile);
-        return { cellId: task.cellId, img };
+        const img = await resolveKpmPortraitForPdf(task.docFile, { crop: task.crop });
+        return { task, img };
       })
     );
     for (const res of results) {
-      loadedImages.set(res.cellId, res.img);
-      if (res.img) photoLoadedCount += 1;
+      loadedImages.set(res.task.cellId, res.img);
+      if (res.img) {
+        photoLoadedCount += 1;
+      } else {
+        failedTasks.push(res.task);
+      }
     }
     doneCount = Math.min(1 + i + BATCH_SIZE, totalToLoad);
     onProgress?.(doneCount, totalToLoad);
   }
 
-  const pageW = LAPORAN_F4_PORTRAIT_WIDTH_MM; // 215 mm
-  const pageH = LAPORAN_F4_PORTRAIT_HEIGHT_MM; // 330 mm
-  const mTop = LAPORAN_F4_PORTRAIT_MARGINS_MM.top; // 15 mm (1.5 cm)
-  const mBottom = LAPORAN_F4_PORTRAIT_MARGINS_MM.bottom; // 15 mm (1.5 cm)
-  const mRight = LAPORAN_F4_PORTRAIT_MARGINS_MM.right; // 15 mm (1.5 cm)
-  const mLeft = LAPORAN_F4_PORTRAIT_MARGINS_MM.left; // 20 mm (2 cm)
+  // Tahap pemulihan: jika ada foto yang gagal (mis. throttle sementara Google Drive),
+  // ulangi secara berurutan (1 per 1) dengan timeout lebih panjang & proxy fallback.
+  if (failedTasks.length > 0) {
+    await new Promise((r) => setTimeout(r, 500));
+    for (const task of failedTasks) {
+      const recovered = await resolveKpmPortraitForPdf(task.docFile, {
+        forceRetry: true,
+        crop: task.crop,
+      });
+      if (recovered) {
+        loadedImages.set(task.cellId, recovered);
+        photoLoadedCount += 1;
+      }
+    }
+  }
 
-  const frameX = mLeft; // 20 mm
-  const frameY = mTop; // 15 mm
-  const frameW = pageW - mLeft - mRight; // 180 mm
-  const frameH = pageH - mTop - mBottom; // 300 mm
+  const expectedPhotoCount = tasks.length;
+  const failedPhotoCount = Math.max(0, expectedPhotoCount - photoLoadedCount);
 
-  const kopH = 30; // 30 mm
-  const metaRow1H = 7.5;
-  const metaRow2H = 10.5;
-  const metaRow3H = 7.5;
-  const metaRow4H = 10.5;
-  const metaH = metaRow1H + metaRow2H + metaRow3H + metaRow4H; // 36 mm
-  const gridH = frameH - kopH - metaH; // 234 mm
-  const cellW = frameW / 2; // 90 mm
-  const cellH = gridH / 2; // 117 mm
+  const isLandscape = orientation === 'landscape';
+  const pageW = isLandscape ? LAPORAN_F4_LANDSCAPE_WIDTH_MM : LAPORAN_F4_PORTRAIT_WIDTH_MM;
+  const pageH = isLandscape ? LAPORAN_F4_LANDSCAPE_HEIGHT_MM : LAPORAN_F4_PORTRAIT_HEIGHT_MM;
+  const margins = isLandscape ? LAPORAN_F4_LANDSCAPE_MARGINS_MM : LAPORAN_F4_PORTRAIT_MARGINS_MM;
 
-  const gridTopY = frameY + kopH; // 45 mm
-  const gridMidY = gridTopY + cellH; // 162 mm
-  const metaTopY = gridTopY + gridH; // 279 mm
-  const midX = frameX + cellW; // 110 mm
-  const tahunMidX = midX + cellW / 2; // 155 mm
+  const frameX = margins.left; // 20 mm
+  const frameY = margins.top; // 15 mm
+  const frameW = pageW - margins.left - margins.right; // Portrait: 180mm | Landscape: 295mm
+  const frameH = pageH - margins.top - margins.bottom; // Portrait: 300mm | Landscape: 185mm
 
   const doc = new jsPDF({
-    orientation: 'portrait',
+    orientation: isLandscape ? 'landscape' : 'portrait',
     unit: 'mm',
     format: [pageW, pageH],
   });
@@ -9369,7 +9651,8 @@ export async function exportLaporanDokumentasiPortraitPdf({
     boxH: number,
     maxW: number,
     fontSize: number,
-    fontStyle: 'normal' | 'bold'
+    fontStyle: 'normal' | 'bold',
+    maxLines = 2
   ) => {
     doc.setFont('helvetica', fontStyle);
     doc.setFontSize(fontSize);
@@ -9383,14 +9666,139 @@ export async function exportLaporanDokumentasiPortraitPdf({
       const splitPart = doc.splitTextToSize(part, maxW) as string[];
       wrapped.push(...splitPart);
     }
-    const finalLines = wrapped.slice(0, 2);
+    const finalLines = wrapped.slice(0, maxLines);
     const lineHeight = fontSize * 0.42;
     const totalTextH = finalLines.length * lineHeight;
-    const startBaselineY =
-      boxTopY + (boxH - totalTextH) / 2 + fontSize * 0.34;
+    const startBaselineY = boxTopY + (boxH - totalTextH) / 2 + fontSize * 0.34;
     finalLines.forEach((line, idx) => {
       doc.text(line, centerX, startBaselineY + idx * lineHeight, { align: 'center' });
     });
+  };
+
+  const drawGridCell = (
+    cell: LaporanGridCell,
+    cellX: number,
+    cellY: number,
+    cellW: number,
+    cellH: number
+  ) => {
+    if (cell.kind === 'empty') return;
+    const padX = isLandscape ? 3.5 : 3.2;
+    const padBottom = isLandscape ? 2.8 : 3.2;
+
+    if (cell.kind === 'intermezzo') {
+      const img = loadedImages.get(cell.id) || null;
+      const captionText =
+        showIntermezzoCaption && cell.caption?.trim() ? cell.caption.trim() : '';
+      const captionH = captionText ? 6.8 : 0;
+      const imgBoxX = cellX + padX;
+      const imgBoxY = cellY + (isLandscape ? 2.8 : 3.2);
+      const imgBoxW = cellW - padX * 2;
+      const imgBoxH = cellH - (isLandscape ? 2.8 : 3.2) - padBottom - captionH;
+
+      if (img) {
+        drawContainedImage(img, imgBoxX, imgBoxY, imgBoxW, imgBoxH);
+      } else {
+        doc.setDrawColor(203, 213, 225);
+        doc.setLineWidth(0.2);
+        doc.rect(imgBoxX, imgBoxY, imgBoxW, imgBoxH);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8);
+        doc.setTextColor(100, 116, 139);
+        doc.text('Foto gagal dimuat saat ekspor', cellX + cellW / 2, imgBoxY + imgBoxH / 2, {
+          align: 'center',
+        });
+        doc.setDrawColor(0, 0, 0);
+        doc.setLineWidth(0.35);
+      }
+
+      if (captionText) {
+        drawCenteredMultiLine(
+          captionText,
+          cellX + cellW / 2,
+          cellY + cellH - captionH - 1.2,
+          captionH,
+          cellW - 6,
+          7.6,
+          'normal'
+        );
+      }
+      return;
+    }
+
+    // cell.kind === 'kpm'
+    const stripH = isLandscape ? 7.2 : 8.5;
+    const { prefix, suffix } = formatLaporanKpmHeaderParts(
+      cell.slotNumber,
+      cell.record.nama,
+      cell.itemCode,
+      kpmLabelFormat
+    );
+
+    const headerFontSize = isLandscape ? 8.2 : 8.3;
+    const maxLabelW = cellW - 5;
+    doc.setFontSize(headerFontSize);
+    doc.setTextColor(0, 0, 0);
+    doc.setFont('helvetica', 'bold');
+    const prefixW = doc.getTextWidth(prefix);
+    let fittedSuffix = suffix;
+    if (fittedSuffix) {
+      doc.setFont('helvetica', 'normal');
+      while (
+        fittedSuffix.length > 4 &&
+        prefixW + doc.getTextWidth(fittedSuffix) > maxLabelW
+      ) {
+        fittedSuffix = `${fittedSuffix.slice(0, -2).trimEnd()}…`;
+      }
+    }
+    doc.setFont('helvetica', 'normal');
+    const suffixW = fittedSuffix ? doc.getTextWidth(fittedSuffix) : 0;
+    const totalLabelW = prefixW + suffixW;
+    const labelStartX = isLandscape
+      ? cellX + padX
+      : cellX + (cellW - totalLabelW) / 2;
+    const labelBaselineY = cellY + (isLandscape ? 5.2 : 5.7);
+
+    doc.setFont('helvetica', 'bold');
+    doc.text(prefix, labelStartX, labelBaselineY);
+    if (fittedSuffix) {
+      doc.setFont('helvetica', 'normal');
+      doc.text(fittedSuffix, labelStartX + prefixW, labelBaselineY);
+    }
+
+    const img = loadedImages.get(cell.id) || null;
+    const imgBoxX = cellX + padX;
+    const imgBoxY = cellY + stripH + 0.8;
+    const imgBoxW = cellW - padX * 2;
+    const imgBoxH = cellH - stripH - 0.8 - padBottom;
+
+    if (img) {
+      drawContainedImage(img, imgBoxX, imgBoxY, imgBoxW, imgBoxH);
+    } else {
+      const missingText = cell.file
+        ? 'Foto Gagal Dimuat Saat Ekspor'
+        : 'Foto Penerima Belum Diunggah';
+      doc.setDrawColor(203, 213, 225);
+      doc.setFillColor(248, 250, 252);
+      doc.setLineWidth(0.2);
+      doc.rect(imgBoxX, imgBoxY, imgBoxW, imgBoxH, 'FD');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.2);
+      doc.setTextColor(100, 116, 139);
+      doc.text(missingText, cellX + cellW / 2, imgBoxY + imgBoxH / 2 - 2, {
+        align: 'center',
+      });
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.5);
+      doc.text(
+        `${prefix}${fittedSuffix}`,
+        cellX + cellW / 2,
+        imgBoxY + imgBoxH / 2 + 3.5,
+        { align: 'center' }
+      );
+      doc.setDrawColor(0, 0, 0);
+      doc.setLineWidth(0.35);
+    }
   };
 
   const totalPages = pages.length;
@@ -9401,253 +9809,238 @@ export async function exportLaporanDokumentasiPortraitPdf({
 
   pages.forEach((page, pageIdx) => {
     if (pageIdx > 0) {
-      doc.addPage([pageW, pageH], 'portrait');
+      doc.addPage([pageW, pageH], isLandscape ? 'landscape' : 'portrait');
     }
 
-    // 1. Garis rangka luar & sekat utama tabel (hitam tegas 0.35mm)
+    // Garis rangka luar hitam tegas 0.35mm
     doc.setDrawColor(0, 0, 0);
     doc.setLineWidth(0.35);
     doc.rect(frameX, frameY, frameW, frameH);
 
-    // Garis bawah kop
-    doc.line(frameX, gridTopY, frameX + frameW, gridTopY);
+    if (!isLandscape) {
+      // ==================== F4 PORTRAIT (215 x 330 mm) ====================
+      const kopH = 30;
+      const metaRow1H = 7.5;
+      const metaRow2H = 10.5;
+      const metaRow3H = 7.5;
+      const metaRow4H = 10.5;
+      const metaH = metaRow1H + metaRow2H + metaRow3H + metaRow4H; // 36 mm
+      const gridH = frameH - kopH - metaH; // 234 mm
+      const cellW = frameW / 2; // 90 mm
+      const cellH = gridH / 2; // 117 mm
 
-    // Sekat grid foto 2x2
-    doc.line(midX, gridTopY, midX, metaTopY);
-    doc.line(frameX, gridMidY, frameX + frameW, gridMidY);
-    doc.line(frameX, metaTopY, frameX + frameW, metaTopY);
+      const gridTopY = frameY + kopH;
+      const gridMidY = gridTopY + cellH;
+      const metaTopY = gridTopY + gridH;
+      const midX = frameX + cellW;
+      const tahunMidX = midX + cellW / 2;
 
-    // Sekat tabel metadata bawah (4 baris)
-    const metaY2 = metaTopY + metaRow1H;
-    const metaY3 = metaY2 + metaRow2H;
-    const metaY4 = metaY3 + metaRow3H;
-    doc.line(frameX, metaY2, frameX + frameW, metaY2);
-    doc.line(frameX, metaY3, frameX + frameW, metaY3);
-    doc.line(frameX, metaY4, frameX + frameW, metaY4);
-    // Sekat vertikal metadata bawah
-    doc.line(midX, metaTopY, midX, frameY + frameH);
-    doc.line(tahunMidX, metaY3, tahunMidX, frameY + frameH);
+      doc.line(frameX, gridTopY, frameX + frameW, gridTopY);
+      doc.line(midX, gridTopY, midX, metaTopY);
+      doc.line(frameX, gridMidY, frameX + frameW, gridMidY);
+      doc.line(frameX, metaTopY, frameX + frameW, metaTopY);
 
-    // 2. Konten Kop Instansi (Top 30mm)
-    const logoBoxX = frameX + 6;
-    const logoBoxY = frameY + 3.5;
-    const logoBoxW = 21;
-    const logoBoxH = 23;
-    if (kopLogo) {
-      drawContainedImage(kopLogo, logoBoxX, logoBoxY, logoBoxW, logoBoxH);
-    }
+      const metaY2 = metaTopY + metaRow1H;
+      const metaY3 = metaY2 + metaRow2H;
+      const metaY4 = metaY3 + metaRow3H;
+      doc.line(frameX, metaY2, frameX + frameW, metaY2);
+      doc.line(frameX, metaY3, frameX + frameW, metaY3);
+      doc.line(frameX, metaY4, frameX + frameW, metaY4);
+      doc.line(midX, metaTopY, midX, frameY + frameH);
+      doc.line(tahunMidX, metaY3, tahunMidX, frameY + frameH);
 
-    const kopTextCenterX = frameX + 28 + (frameW - 32) / 2;
-    const kopTextMaxW = frameW - 36;
-    doc.setTextColor(0, 0, 0);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(10.5);
-    const kopLine1 =
-      (doc.splitTextToSize(effectiveKop.line1.trim(), kopTextMaxW) as string[])[0] ||
-      effectiveKop.line1;
-    doc.text(kopLine1, kopTextCenterX, frameY + 10.5, { align: 'center' });
-
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8.5);
-    const kopLine2 =
-      (doc.splitTextToSize(effectiveKop.line2.trim(), kopTextMaxW) as string[])[0] ||
-      effectiveKop.line2;
-    const kopLine3 =
-      (doc.splitTextToSize(effectiveKop.line3.trim(), kopTextMaxW) as string[])[0] ||
-      effectiveKop.line3;
-    const kopLine4 =
-      (doc.splitTextToSize(effectiveKop.line4.trim(), kopTextMaxW) as string[])[0] ||
-      effectiveKop.line4;
-    doc.text(kopLine2, kopTextCenterX, frameY + 15.8, { align: 'center' });
-    doc.text(kopLine3, kopTextCenterX, frameY + 20.4, { align: 'center' });
-    doc.text(kopLine4, kopTextCenterX, frameY + 25.0, { align: 'center' });
-
-    // 3. Konten Grid Foto 2x2
-    page.cells.forEach((cell, cellIdx) => {
-      if (cell.kind === 'empty') return;
-      const col = cellIdx % 2;
-      const row = Math.floor(cellIdx / 2);
-      const cellX = frameX + col * cellW;
-      const cellY = gridTopY + row * cellH;
-      const padX = 3.2;
-      const padBottom = 3.2;
-
-      if (cell.kind === 'intermezzo') {
-        const img = loadedImages.get(cell.id) || null;
-        const captionText =
-          showIntermezzoCaption && cell.caption?.trim() ? cell.caption.trim() : '';
-        const captionH = captionText ? 7.5 : 0;
-        const imgBoxX = cellX + padX;
-        const imgBoxY = cellY + 3.2;
-        const imgBoxW = cellW - padX * 2;
-        const imgBoxH = cellH - 3.2 - padBottom - captionH;
-
-        if (img) {
-          drawContainedImage(img, imgBoxX, imgBoxY, imgBoxW, imgBoxH);
-        } else {
-          doc.setDrawColor(203, 213, 225);
-          doc.setLineWidth(0.2);
-          doc.rect(imgBoxX, imgBoxY, imgBoxW, imgBoxH);
-          doc.setFont('helvetica', 'normal');
-          doc.setFontSize(8);
-          doc.setTextColor(100, 116, 139);
-          doc.text('Foto tidak dapat dimuat', cellX + cellW / 2, imgBoxY + imgBoxH / 2, {
-            align: 'center',
-          });
-          doc.setDrawColor(0, 0, 0);
-          doc.setLineWidth(0.35);
-        }
-
-        if (captionText) {
-          drawCenteredMultiLine(
-            captionText,
-            cellX + cellW / 2,
-            cellY + cellH - captionH - 1.5,
-            captionH,
-            cellW - 6,
-            7.8,
-            'normal'
-          );
-        }
-        return;
+      // Kop Instansi Atas
+      if (kopLogo) {
+        drawContainedImage(kopLogo, frameX + 6, frameY + 3.5, 21, 23);
       }
 
-      // cell.kind === 'kpm'
-      const stripH = 8.5;
-      const { prefix, suffix } = formatLaporanKpmHeaderParts(
-        cell.slotNumber,
-        cell.record.nama,
-        cell.itemCode,
-        kpmLabelFormat
-      );
-
-      // Render label KPM terpusat dengan prefix bold ("KPM 01") + suffix normal (" - NAMA")
-      const headerFontSize = 8.3;
-      const maxLabelW = cellW - 5;
-      doc.setFontSize(headerFontSize);
+      const kopTextCenterX = frameX + 28 + (frameW - 32) / 2;
+      const kopTextMaxW = frameW - 36;
       doc.setTextColor(0, 0, 0);
       doc.setFont('helvetica', 'bold');
-      const prefixW = doc.getTextWidth(prefix);
-      let fittedSuffix = suffix;
-      if (fittedSuffix) {
-        doc.setFont('helvetica', 'normal');
-        while (
-          fittedSuffix.length > 4 &&
-          prefixW + doc.getTextWidth(fittedSuffix) > maxLabelW
-        ) {
-          fittedSuffix = `${fittedSuffix.slice(0, -2).trimEnd()}…`;
-        }
-      }
+      doc.setFontSize(10.5);
+      const kopLine1 =
+        (doc.splitTextToSize(effectiveKop.line1.trim(), kopTextMaxW) as string[])[0] ||
+        effectiveKop.line1;
+      doc.text(kopLine1, kopTextCenterX, frameY + 10.5, { align: 'center' });
+
       doc.setFont('helvetica', 'normal');
-      const suffixW = fittedSuffix ? doc.getTextWidth(fittedSuffix) : 0;
-      const totalLabelW = prefixW + suffixW;
-      const labelStartX = cellX + (cellW - totalLabelW) / 2;
-      const labelBaselineY = cellY + 5.7;
+      doc.setFontSize(8.5);
+      const kopLine2 =
+        (doc.splitTextToSize(effectiveKop.line2.trim(), kopTextMaxW) as string[])[0] ||
+        effectiveKop.line2;
+      const kopLine3 =
+        (doc.splitTextToSize(effectiveKop.line3.trim(), kopTextMaxW) as string[])[0] ||
+        effectiveKop.line3;
+      const kopLine4 =
+        (doc.splitTextToSize(effectiveKop.line4.trim(), kopTextMaxW) as string[])[0] ||
+        effectiveKop.line4;
+      doc.text(kopLine2, kopTextCenterX, frameY + 15.8, { align: 'center' });
+      doc.text(kopLine3, kopTextCenterX, frameY + 20.4, { align: 'center' });
+      doc.text(kopLine4, kopTextCenterX, frameY + 25.0, { align: 'center' });
 
+      // Grid Foto 2x2
+      page.cells.forEach((cell, cellIdx) => {
+        const col = cellIdx % 2;
+        const row = Math.floor(cellIdx / 2);
+        drawGridCell(cell, frameX + col * cellW, gridTopY + row * cellH, cellW, cellH);
+      });
+
+      // Metadata Bawah
+      drawCenteredMultiLine('PROGRAM', frameX + cellW / 2, metaTopY, metaRow1H, cellW - 4, 8.5, 'bold');
+      drawCenteredMultiLine('LOKASI', midX + cellW / 2, metaTopY, metaRow1H, cellW - 4, 8.5, 'bold');
+
+      drawCenteredMultiLine(cleanProgram, frameX + cellW / 2, metaY2, metaRow2H, cellW - 6, 9, 'normal');
+      drawCenteredMultiLine(cleanLokasi, midX + cellW / 2, metaY2, metaRow2H, cellW - 6, 9, 'normal');
+
+      drawCenteredMultiLine('KECAMATAN / KOTA', frameX + cellW / 2, metaY3, metaRow3H, cellW - 4, 8.5, 'bold');
+      drawCenteredMultiLine('TAHUN', midX + cellW / 4, metaY3, metaRow3H, cellW / 2 - 4, 8.5, 'bold');
+      drawCenteredMultiLine('HALAMAN', tahunMidX + cellW / 4, metaY3, metaRow3H, cellW / 2 - 4, 8.5, 'bold');
+
+      drawCenteredMultiLine(cleanKecKota, frameX + cellW / 2, metaY4, metaRow4H, cellW - 6, 9, 'normal');
+      drawCenteredMultiLine(cleanTahun, midX + cellW / 4, metaY4, metaRow4H, cellW / 2 - 4, 9.5, 'normal');
+      drawCenteredMultiLine(`${pageIdx + 1} / ${totalPages}`, tahunMidX + cellW / 4, metaY4, metaRow4H, cellW / 2 - 4, 9.5, 'normal');
+    } else {
+      // ==================== F4 LANDSCAPE (330 x 215 mm) ====================
+      // Kiri: Grid Foto 2x2 (220 x 185 mm) | Kanan: Panel Kop & Identitas (75 x 185 mm)
+      const panelW = 75;
+      const gridW = frameW - panelW; // 220 mm
+      const cellW = gridW / 2; // 110 mm
+      const cellH = frameH / 2; // 92.5 mm
+      const panelX = frameX + gridW;
+      const gridMidX = frameX + cellW;
+      const gridMidY = frameY + cellH;
+
+      // Sekat Grid Foto 2x2 (kiri) & pemisah Panel Kanan
+      doc.line(panelX, frameY, panelX, frameY + frameH);
+      doc.line(gridMidX, frameY, gridMidX, frameY + frameH);
+      doc.line(frameX, gridMidY, panelX, gridMidY);
+
+      // Grid Foto 2x2
+      page.cells.forEach((cell, cellIdx) => {
+        const col = cellIdx % 2;
+        const row = Math.floor(cellIdx / 2);
+        drawGridCell(cell, frameX + col * cellW, frameY + row * cellH, cellW, cellH);
+      });
+
+      // Panel Kanan: 9 baris (total 185 mm)
+      const rKopH = 40;
+      const rProgLblH = 10.5;
+      const rProgValH = 22.5;
+      const rLokLblH = 10.5;
+      const rLokValH = 22.5;
+      const rKecLblH = 10.5;
+      const rKecValH = 27.5;
+      const rFootLblH = 14;
+      const rFootValH = 27; // sum = 185 mm
+
+      const y1 = frameY + rKopH;
+      const y2 = y1 + rProgLblH;
+      const y3 = y2 + rProgValH;
+      const y4 = y3 + rLokLblH;
+      const y5 = y4 + rLokValH;
+      const y6 = y5 + rKecLblH;
+      const y7 = y6 + rKecValH;
+      const y8 = y7 + rFootLblH;
+
+      [y1, y2, y3, y4, y5, y6, y7, y8].forEach((y) => {
+        doc.line(panelX, y, panelX + panelW, y);
+      });
+
+      const subColW = panelW / 3; // 25 mm
+      doc.line(panelX + subColW, y7, panelX + subColW, frameY + frameH);
+      doc.line(panelX + subColW * 2, y7, panelX + subColW * 2, frameY + frameH);
+
+      // Baris 1 Panel Kanan: Logo + Kop Instansi
+      const panelCenterX = panelX + panelW / 2;
+      if (kopLogo) {
+        drawContainedImage(kopLogo, panelCenterX - 7.5, frameY + 2.5, 15, 16.5);
+      }
+
+      const kopMaxW = panelW - 5;
+      doc.setTextColor(0, 0, 0);
       doc.setFont('helvetica', 'bold');
-      doc.text(prefix, labelStartX, labelBaselineY);
-      if (fittedSuffix) {
-        doc.setFont('helvetica', 'normal');
-        doc.text(fittedSuffix, labelStartX + prefixW, labelBaselineY);
-      }
+      doc.setFontSize(6.2);
+      const lKop1 = doc.splitTextToSize(effectiveKop.line1.trim(), kopMaxW) as string[];
+      let kopCursorY = frameY + 22.5;
+      lKop1.slice(0, 2).forEach((ln) => {
+        doc.text(ln, panelCenterX, kopCursorY, { align: 'center' });
+        kopCursorY += 2.8;
+      });
 
-      const img = loadedImages.get(cell.id) || null;
-      const imgBoxX = cellX + padX;
-      const imgBoxY = cellY + stripH + 1.2;
-      const imgBoxW = cellW - padX * 2;
-      const imgBoxH = cellH - stripH - 1.2 - padBottom;
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(5.7);
+      const addrCombined = [effectiveKop.line2.trim(), effectiveKop.line3.trim()]
+        .filter(Boolean)
+        .join(' ');
+      const lAddr = doc.splitTextToSize(addrCombined, kopMaxW) as string[];
+      lAddr.slice(0, 2).forEach((ln) => {
+        doc.text(ln, panelCenterX, kopCursorY, { align: 'center' });
+        kopCursorY += 2.6;
+      });
 
-      if (img) {
-        drawContainedImage(img, imgBoxX, imgBoxY, imgBoxW, imgBoxH);
-      } else {
-        doc.setDrawColor(203, 213, 225);
-        doc.setFillColor(248, 250, 252);
-        doc.setLineWidth(0.2);
-        doc.rect(imgBoxX, imgBoxY, imgBoxW, imgBoxH, 'FD');
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(8.2);
-        doc.setTextColor(100, 116, 139);
-        doc.text('Foto Penerima Belum Diunggah', cellX + cellW / 2, imgBoxY + imgBoxH / 2 - 2, {
-          align: 'center',
-        });
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(7.5);
-        doc.text(
-          `${prefix}${fittedSuffix}`,
-          cellX + cellW / 2,
-          imgBoxY + imgBoxH / 2 + 3.5,
-          { align: 'center' }
-        );
-        doc.setDrawColor(0, 0, 0);
-        doc.setLineWidth(0.35);
-      }
-    });
+      const lContact = doc.splitTextToSize(effectiveKop.line4.trim(), kopMaxW) as string[];
+      lContact.slice(0, 2).forEach((ln) => {
+        if (kopCursorY <= y1 - 1.5) {
+          doc.text(ln, panelCenterX, kopCursorY, { align: 'center' });
+          kopCursorY += 2.5;
+        }
+      });
 
-    // 4. Konten Tabel Metadata Bawah (4 baris)
-    // Row 1: PROGRAM | LOKASI
-    drawCenteredMultiLine('PROGRAM', frameX + cellW / 2, metaTopY, metaRow1H, cellW - 4, 8.5, 'bold');
-    drawCenteredMultiLine('LOKASI', midX + cellW / 2, metaTopY, metaRow1H, cellW - 4, 8.5, 'bold');
+      // Baris 2-7 Panel Kanan: PROGRAM, LOKASI KEGIATAN, KEC / KOTA
+      drawCenteredMultiLine('PROGRAM', panelCenterX, y1, rProgLblH, panelW - 4, 8.8, 'bold');
+      drawCenteredMultiLine(cleanProgram, panelCenterX, y2, rProgValH, panelW - 6, 9.2, 'normal', 3);
 
-    // Row 2: Nilai PROGRAM | Nilai LOKASI
-    drawCenteredMultiLine(cleanProgram, frameX + cellW / 2, metaY2, metaRow2H, cellW - 6, 9, 'normal');
-    drawCenteredMultiLine(cleanLokasi, midX + cellW / 2, metaY2, metaRow2H, cellW - 6, 9, 'normal');
+      drawCenteredMultiLine('LOKASI KEGIATAN', panelCenterX, y3, rLokLblH, panelW - 4, 8.8, 'bold');
+      drawCenteredMultiLine(cleanLokasi, panelCenterX, y4, rLokValH, panelW - 6, 9.2, 'normal', 3);
 
-    // Row 3: KECAMATAN / KOTA | TAHUN | HALAMAN
-    drawCenteredMultiLine(
-      'KECAMATAN / KOTA',
-      frameX + cellW / 2,
-      metaY3,
-      metaRow3H,
-      cellW - 4,
-      8.5,
-      'bold'
-    );
-    drawCenteredMultiLine('TAHUN', midX + cellW / 4, metaY3, metaRow3H, cellW / 2 - 4, 8.5, 'bold');
-    drawCenteredMultiLine(
-      'HALAMAN',
-      tahunMidX + cellW / 4,
-      metaY3,
-      metaRow3H,
-      cellW / 2 - 4,
-      8.5,
-      'bold'
-    );
+      drawCenteredMultiLine('KEC / KOTA', panelCenterX, y5, rKecLblH, panelW - 4, 8.8, 'bold');
+      drawCenteredMultiLine(cleanKecKota, panelCenterX, y6, rKecValH, panelW - 6, 9.0, 'normal', 3);
 
-    // Row 4: Nilai KECAMATAN / KOTA | Nilai TAHUN | Nilai HALAMAN
-    drawCenteredMultiLine(
-      cleanKecKota,
-      frameX + cellW / 2,
-      metaY4,
-      metaRow4H,
-      cellW - 6,
-      9,
-      'normal'
-    );
-    drawCenteredMultiLine(cleanTahun, midX + cellW / 4, metaY4, metaRow4H, cellW / 2 - 4, 9.5, 'normal');
-    drawCenteredMultiLine(
-      `${pageIdx + 1} / ${totalPages}`,
-      tahunMidX + cellW / 4,
-      metaY4,
-      metaRow4H,
-      cellW / 2 - 4,
-      9.5,
-      'normal'
-    );
+      // Baris 8-9 Panel Kanan: HAL | TOTAL | TAHUN
+      const filledCellsOnPage = page.cells.filter((c) => c.kind !== 'empty').length;
+      const middleHeader =
+        page.kind === 'intermezzo-1'
+          ? 'TOTAL\nGAMBAR'
+          : page.kind === 'intermezzo-2'
+            ? 'TOTAL\nPENERIMA'
+            : 'TOTAL';
+      const middleValue =
+        page.kind === 'intermezzo-1'
+          ? String(expectedPhotoCount)
+          : page.kind === 'intermezzo-2'
+            ? String(totalKpmCells)
+            : String(filledCellsOnPage);
+
+      drawCenteredMultiLine('HAL', panelX + subColW * 0.5, y7, rFootLblH, subColW - 2, 8.2, 'bold');
+      drawCenteredMultiLine(middleHeader, panelX + subColW * 1.5, y7, rFootLblH, subColW - 2, 7.6, 'bold', 2);
+      drawCenteredMultiLine('TAHUN', panelX + subColW * 2.5, y7, rFootLblH, subColW - 2, 8.2, 'bold');
+
+      drawCenteredMultiLine(`${pageIdx + 1}`, panelX + subColW * 0.5, y8, rFootValH, subColW - 2, 9.8, 'normal');
+      drawCenteredMultiLine(middleValue, panelX + subColW * 1.5, y8, rFootValH, subColW - 2, 9.8, 'normal');
+      drawCenteredMultiLine(cleanTahun, panelX + subColW * 2.5, y8, rFootValH, subColW - 2, 9.8, 'normal');
+    }
   });
 
   const safeSlug = (proposal.namaProposal || 'Laporan')
     .replace(/[^\w\s-]/g, '')
     .trim()
     .replace(/\s+/g, '_');
-  const defaultName = `Laporan_Foto_${safeSlug}_${cleanTahun}`;
+  const orientSlug = isLandscape ? 'Landscape' : 'Portrait';
+  const defaultName = `Laporan_Foto_${safeSlug}_${cleanTahun}_F4_${orientSlug}`;
   const saved = await saveOrOpenPdfDocument(doc, fileName || defaultName);
 
   return {
     ...saved,
     pageCount: totalPages,
     photoLoadedCount,
+    expectedPhotoCount,
+    failedPhotoCount,
+    orientation,
   };
 }
+
+export const exportLaporanDokumentasiPdf = exportLaporanDokumentasiPortraitPdf;
 
 
 

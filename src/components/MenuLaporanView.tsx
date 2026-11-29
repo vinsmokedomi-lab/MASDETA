@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -8,11 +8,14 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Crop,
   Download,
   FileText,
   Image as ImageIcon,
   Loader2,
   RotateCcw,
+  Sparkles,
+  Square,
 } from 'lucide-react';
 import {
   DEFAULT_PROPOSAL_PROGRAM_NAME,
@@ -25,6 +28,7 @@ import {
   ItemBantuan,
   KpmDocumentFile,
   KpmRecord,
+  PhotoSmartCropBox,
   ProposalRecord,
   ProposalReportMetaEntry,
   ProposalReportMetaMap,
@@ -41,21 +45,27 @@ import {
 import {
   DEFAULT_LAPORAN_KOP,
   LaporanClosingPlacement,
+  LaporanGridCell,
   LaporanKpmLabelFormat,
   LaporanKopConfig,
+  LaporanOrientation,
   buildLaporanDokumentasiPages,
-  exportLaporanDokumentasiPortraitPdf,
+  exportLaporanDokumentasiPdf,
   formatLaporanKpmHeaderParts,
+  getReportPhotoCropKey,
+  getReportPhotoSignature,
+  normalizePhotoSmartCropBox,
   resolveDefaultLaporanLocationMeta,
 } from '../utils/pdfExporter';
+import { detectReportPhotoSmartCrop } from '../services/reportSmartCrop';
 import { useIsDesktopWeb } from '../utils/platform';
 import { useOfflineStatus } from '../contexts/OfflineContext';
-import { DriveImage } from './DriveImage';
 import {
   ProposalIntermezzoAlbumEditor,
   ProposalProgramSelector,
   normalizeProposalReportAlbum,
 } from './ProposalIntermezzoAlbumEditor';
+import { CroppedReportImage, ReportPhotoCropModal } from './ReportPhotoCropModal';
 
 interface MenuLaporanViewProps {
   selectedYear?: string;
@@ -207,7 +217,8 @@ export function MenuLaporanView({
     logoUrl: reportTemplate?.kopLogoDataUrl || DEFAULT_KOP_LOGO_URL,
   }));
 
-  // Opsi susunan halaman
+  // Opsi orientasi & susunan halaman
+  const [orientation, setOrientation] = useState<LaporanOrientation>('portrait');
   const [includePage1, setIncludePage1] = useState(true);
   const [includePage2, setIncludePage2] = useState(true);
   const [includeClosing, setIncludeClosing] = useState(true);
@@ -295,6 +306,46 @@ export function MenuLaporanView({
     setMissingListOpen(false);
   }, [activeProposal?.id]);
 
+  // Auto-Adjust (Mini-Zoom) state per proposal
+  const savedPhotoCrops = useMemo(
+    () => activeReportMeta?.photoCrops || {},
+    [activeReportMeta?.photoCrops]
+  );
+  const [localPhotoCrops, setLocalPhotoCrops] = useState<Record<string, PhotoSmartCropBox>>(
+    savedPhotoCrops
+  );
+  const [autoAdjustEnabled, setAutoAdjustEnabled] = useState<boolean>(
+    activeReportMeta?.autoAdjustEnabled ?? true
+  );
+  const [isAutoAdjusting, setIsAutoAdjusting] = useState(false);
+  const [autoAdjustProgress, setAutoAdjustProgress] = useState<{
+    done: number;
+    total: number;
+    zoomed: number;
+  } | null>(null);
+  const autoAdjustAbortRef = useRef<AbortController | null>(null);
+  const [editingCropCell, setEditingCropCell] = useState<{
+    cropKey: string;
+    title: string;
+    doc: KpmDocumentFile;
+    kind: 'kpm' | 'intermezzo';
+    photoSig: string;
+  } | null>(null);
+
+  useEffect(() => {
+    setLocalPhotoCrops(savedPhotoCrops);
+  }, [activeProposal?.id, savedPhotoCrops]);
+
+  useEffect(() => {
+    setAutoAdjustEnabled(activeReportMeta?.autoAdjustEnabled ?? true);
+  }, [activeProposal?.id, activeReportMeta?.autoAdjustEnabled]);
+
+  useEffect(() => {
+    return () => {
+      autoAdjustAbortRef.current?.abort();
+    };
+  }, []);
+
   // Export state
   const [isExporting, setIsExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState<{ done: number; total: number } | null>(
@@ -313,6 +364,237 @@ export function MenuLaporanView({
       !isOffline
   );
 
+  // Auto-Adjust foto hanya mengatur tampilan cetak laporan (tidak mengubah data KPM/BAST),
+  // sehingga tetap bisa dipakai walau proposal sudah dikunci.
+  const canAdjustPhotos = Boolean(activeProposal && !isOffline);
+
+  const getValidCropForCell = (
+    cell: LaporanGridCell,
+    cropsMap: Record<string, PhotoSmartCropBox> = localPhotoCrops
+  ): PhotoSmartCropBox | null => {
+    const key = getReportPhotoCropKey(cell);
+    if (!key) return null;
+    const raw = cropsMap[key];
+    if (!raw) return null;
+    const file =
+      cell.kind === 'kpm'
+        ? cell.file
+        : cell.kind === 'intermezzo'
+          ? cell.photo.file
+          : null;
+    if (!file) return null;
+    const sig = getReportPhotoSignature(file);
+    if (raw.photoSig && sig && raw.photoSig !== sig) return null;
+    return raw;
+  };
+
+  const photoAdjustStats = useMemo(() => {
+    let totalPhotos = 0;
+    let analyzedCount = 0;
+    let zoomedCount = 0;
+    for (const page of reportPages) {
+      for (const cell of page.cells) {
+        const file =
+          cell.kind === 'kpm'
+            ? cell.file
+            : cell.kind === 'intermezzo'
+              ? cell.photo.file
+              : null;
+        if (!file || !hasRenderableMedia(file)) continue;
+        totalPhotos += 1;
+        const entry = getValidCropForCell(cell, localPhotoCrops);
+        if (entry) {
+          analyzedCount += 1;
+          if (normalizePhotoSmartCropBox(entry)) {
+            zoomedCount += 1;
+          }
+        }
+      }
+    }
+    return { totalPhotos, analyzedCount, zoomedCount };
+  }, [reportPages, localPhotoCrops]);
+
+  const persistPhotoCrops = (
+    nextMap: Record<string, PhotoSmartCropBox>,
+    nextEnabled?: boolean
+  ) => {
+    setLocalPhotoCrops(nextMap);
+    if (typeof nextEnabled === 'boolean') {
+      setAutoAdjustEnabled(nextEnabled);
+    }
+    if (activeProposal && onSaveProposalReportMeta && !isOffline) {
+      onSaveProposalReportMeta(activeProposal.id, {
+        photoCrops: nextMap,
+        ...(typeof nextEnabled === 'boolean' ? { autoAdjustEnabled: nextEnabled } : {}),
+      });
+    }
+  };
+
+  const handleToggleAutoAdjustEnabled = (enabled: boolean) => {
+    setAutoAdjustEnabled(enabled);
+    if (activeProposal && onSaveProposalReportMeta && !isOffline) {
+      onSaveProposalReportMeta(activeProposal.id, { autoAdjustEnabled: enabled });
+    }
+  };
+
+  const runAutoAdjustBatch = async (scope: 'current_page' | 'all', forceReanalyze = false) => {
+    if (!activeProposal || isAutoAdjusting || isOffline) return;
+
+    const targetPages =
+      scope === 'current_page'
+        ? reportPages[previewPageIndex]
+          ? [reportPages[previewPageIndex]]
+          : []
+        : reportPages;
+
+    interface AdjustTask {
+      cropKey: string;
+      docFile: KpmDocumentFile;
+      kind: 'kpm' | 'intermezzo';
+      label: string;
+    }
+
+    const tasks: AdjustTask[] = [];
+    const seen = new Set<string>();
+    for (const page of targetPages) {
+      for (const cell of page.cells) {
+        const cropKey = getReportPhotoCropKey(cell);
+        if (!cropKey || seen.has(cropKey)) continue;
+        const docFile =
+          cell.kind === 'kpm'
+            ? cell.file
+            : cell.kind === 'intermezzo'
+              ? cell.photo.file
+              : null;
+        if (!docFile || !hasRenderableMedia(docFile)) continue;
+        seen.add(cropKey);
+
+        if (!forceReanalyze) {
+          const existing = getValidCropForCell(cell, localPhotoCrops);
+          if (existing) continue;
+        }
+
+        const label =
+          cell.kind === 'kpm'
+            ? `KPM ${String(cell.slotNumber).padStart(2, '0')} - ${cell.record.nama}`
+            : cell.kind === 'intermezzo'
+              ? cell.caption || page.label
+              : page.label;
+
+        tasks.push({
+          cropKey,
+          docFile,
+          kind: cell.kind === 'intermezzo' ? 'intermezzo' : 'kpm',
+          label,
+        });
+      }
+    }
+
+    if (tasks.length === 0) {
+      setExportFeedback({
+        type: 'success',
+        message:
+          scope === 'current_page'
+            ? 'Semua foto pada halaman ini sudah disesuaikan. Klik ikon crop pada foto untuk ubah manual atau pilih Analisis Ulang.'
+            : 'Semua foto pada proposal ini sudah disesuaikan.',
+      });
+      return;
+    }
+
+    const abortController = new AbortController();
+    autoAdjustAbortRef.current = abortController;
+    setIsAutoAdjusting(true);
+    setExportFeedback(null);
+    setAutoAdjustProgress({ done: 0, total: tasks.length, zoomed: 0 });
+
+    const workingMap: Record<string, PhotoSmartCropBox> = { ...localPhotoCrops };
+    let done = 0;
+    let zoomed = 0;
+    let failed = 0;
+    let fatalError: string | null = null;
+
+    const BATCH_SIZE = 3;
+    try {
+      for (let i = 0; i < tasks.length; i += BATCH_SIZE) {
+        if (abortController.signal.aborted) break;
+        const batch = tasks.slice(i, i + BATCH_SIZE);
+        const results = await Promise.allSettled(
+          batch.map((task) =>
+            detectReportPhotoSmartCrop({
+              docFile: task.docFile,
+              kind: task.kind,
+              label: task.label,
+              signal: abortController.signal,
+            }).then((crop) => ({ task, crop }))
+          )
+        );
+
+        let batchUpdated = false;
+        for (const res of results) {
+          done += 1;
+          if (res.status === 'fulfilled') {
+            workingMap[res.value.task.cropKey] = res.value.crop;
+            batchUpdated = true;
+            if (normalizePhotoSmartCropBox(res.value.crop)) {
+              zoomed += 1;
+            }
+          } else {
+            const errMsg = res.reason instanceof Error ? res.reason.message : '';
+            if (/GEMINI_API_KEY|Kunci API|403|503/i.test(errMsg)) {
+              fatalError = errMsg;
+              abortController.abort();
+              break;
+            }
+            if (!(res.reason instanceof DOMException && res.reason.name === 'AbortError')) {
+              failed += 1;
+            }
+          }
+        }
+
+        if (batchUpdated) {
+          persistPhotoCrops({ ...workingMap }, true);
+        }
+        setAutoAdjustProgress({ done: Math.min(done, tasks.length), total: tasks.length, zoomed });
+        if (fatalError) break;
+      }
+
+      if (fatalError) {
+        setExportFeedback({ type: 'error', message: fatalError });
+      } else if (abortController.signal.aborted) {
+        setExportFeedback({
+          type: 'success',
+          message: `Auto-Adjust dihentikan sementara (${done - failed} foto sudah tersimpan, ${zoomed} foto di-zoom rapih).`,
+        });
+      } else if (failed > 0) {
+        setExportFeedback({
+          type: 'error',
+          message: `Auto-Adjust selesai untuk ${tasks.length - failed}/${tasks.length} foto (${zoomed} foto dirapikan). ${failed} foto gagal dipindai — klik Auto-Adjust lagi untuk melengkapi sisanya.`,
+        });
+      } else {
+        setExportFeedback({
+          type: 'success',
+          message: `Auto-Adjust selesai: ${tasks.length} foto dianalisis, ${zoomed} foto dirapikan dengan mini-zoom otomatis.`,
+        });
+      }
+    } finally {
+      autoAdjustAbortRef.current = null;
+      setIsAutoAdjusting(false);
+      setAutoAdjustProgress(null);
+    }
+  };
+
+  const handleStopAutoAdjust = () => {
+    autoAdjustAbortRef.current?.abort();
+  };
+
+  const handleResetAllCrops = () => {
+    persistPhotoCrops({}, true);
+    setExportFeedback({
+      type: 'success',
+      message: 'Semua penyesuaian Auto-Adjust foto dikembalikan ke foto asli.',
+    });
+  };
+
   const handleProgramChange = (nextProgram: string) => {
     setProgramName(nextProgram);
     if (activeProposal && canEditAlbum) {
@@ -328,22 +610,33 @@ export function MenuLaporanView({
     setExportFeedback(null);
     setExportProgress({ done: 0, total: 1 });
     try {
-      const result = await exportLaporanDokumentasiPortraitPdf({
+      const result = await exportLaporanDokumentasiPdf({
         proposal: activeProposal,
         pages: reportPages,
         programName: programName.trim() || DEFAULT_PROPOSAL_PROGRAM_NAME,
         lokasiName: lokasiOverride.trim() || defaultLocationMeta.lokasi,
         kecamatanKota: kecKotaOverride.trim() || defaultLocationMeta.kecamatanKota,
         tahun: activeProposal.tahun || filterYear,
+        orientation,
         kopConfig,
         kpmLabelFormat,
         showIntermezzoCaption,
+        photoCrops: localPhotoCrops,
+        applySmartCrop: autoAdjustEnabled,
         onProgress: (done, total) => setExportProgress({ done, total }),
       });
-      setExportFeedback({
-        type: 'success',
-        message: `PDF "${result.savedFileName}" berhasil dibuat (${result.pageCount} halaman F4 Portrait, ${result.photoLoadedCount} foto dimuat).`,
-      });
+      const orientLabel = result.orientation === 'landscape' ? 'F4 Landscape' : 'F4 Portrait';
+      if (result.failedPhotoCount > 0) {
+        setExportFeedback({
+          type: 'error',
+          message: `PDF "${result.savedFileName}" selesai (${result.pageCount} hal ${orientLabel}), tetapi ${result.failedPhotoCount} dari ${result.expectedPhotoCount} foto gagal dimuat karena koneksi. Coba unduh ulang agar semua foto terisi.`,
+        });
+      } else {
+        setExportFeedback({
+          type: 'success',
+          message: `PDF "${result.savedFileName}" berhasil dibuat (${result.pageCount} halaman ${orientLabel}, ${result.photoLoadedCount}/${result.expectedPhotoCount} foto dimuat).`,
+        });
+      }
     } catch (err) {
       setExportFeedback({
         type: 'error',
@@ -423,7 +716,9 @@ export function MenuLaporanView({
               ) : (
                 <>
                   <Download className="h-4 w-4" />
-                  <span>Download PDF F4</span>
+                  <span>
+                    Download PDF F4 {orientation === 'landscape' ? 'Landscape' : 'Portrait'}
+                  </span>
                 </>
               )}
             </button>
@@ -580,8 +875,42 @@ export function MenuLaporanView({
                 </div>
 
                 <p className="mt-1 text-xs text-slate-500 tabular-nums">
-                  F4 Portrait (215 × 330 mm) · Margin Atas/Bawah 1,5 cm · Kanan 1,5 cm · Kiri 2 cm
+                  {orientation === 'landscape'
+                    ? 'F4 Landscape (330 × 215 mm) · Margin Atas/Bawah 1,5 cm · Kanan 1,5 cm · Kiri 2 cm'
+                    : 'F4 Portrait (215 × 330 mm) · Margin Atas/Bawah 1,5 cm · Kanan 1,5 cm · Kiri 2 cm'}
                 </p>
+
+                <div className="mt-3.5">
+                  <span className="block text-xs font-semibold text-slate-700">
+                    Orientasi Kertas F4
+                  </span>
+                  <div className="mt-1.5 grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 p-1">
+                    <button
+                      type="button"
+                      onClick={() => setOrientation('portrait')}
+                      className={`flex min-h-[38px] flex-col items-center justify-center rounded-lg px-2.5 py-1.5 text-center transition-colors ${
+                        orientation === 'portrait'
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <span className="text-xs font-bold">Portrait (Tegak)</span>
+                      <span className="text-[10px] text-slate-500 tabular-nums">215 × 330 mm</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setOrientation('landscape')}
+                      className={`flex min-h-[38px] flex-col items-center justify-center rounded-lg px-2.5 py-1.5 text-center transition-colors ${
+                        orientation === 'landscape'
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <span className="text-xs font-bold">Landscape (Mendatar)</span>
+                      <span className="text-[10px] text-slate-500 tabular-nums">330 × 215 mm</span>
+                    </button>
+                  </div>
+                </div>
 
                 <div className="mt-4 space-y-3.5">
                   <ProposalProgramSelector
@@ -881,6 +1210,125 @@ export function MenuLaporanView({
                 </div>
               </section>
             )}
+
+            {/* 05. Auto-Adjust Foto (Mini-Zoom Rapih) */}
+            {activeProposal && (
+              <section className="rounded-2xl border border-slate-200 bg-white p-4">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-bold text-slate-900">
+                      05. Auto-Adjust Foto (Mini-Zoom)
+                    </h2>
+                    <p className="mt-0.5 text-xs text-slate-500">
+                      Pangkas tepi berantakan secara otomatis; barang bantuan di lantai tetap dijaga utuh.
+                    </p>
+                  </div>
+                  {photoAdjustStats.analyzedCount > 0 && !isAutoAdjusting && (
+                    <button
+                      type="button"
+                      onClick={handleResetAllCrops}
+                      className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-slate-500 hover:text-rose-600 whitespace-nowrap"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      <span>Reset</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="mt-3.5 space-y-3">
+                  <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs">
+                    <span className="text-slate-600">Status Foto Disesuaikan</span>
+                    <span className="font-semibold text-slate-900 tabular-nums">
+                      {photoAdjustStats.analyzedCount} / {photoAdjustStats.totalPhotos} foto
+                      {photoAdjustStats.zoomedCount > 0 && (
+                        <span className="ml-1 font-normal text-teal-700">
+                          ({photoAdjustStats.zoomedCount} dirapikan)
+                        </span>
+                      )}
+                    </span>
+                  </div>
+
+                  {photoAdjustStats.analyzedCount > 0 && (
+                    <label className="flex cursor-pointer items-center justify-between gap-3 text-xs text-slate-700">
+                      <span>Terapkan hasil Auto-Adjust pada pratinjau &amp; PDF</span>
+                      <input
+                        type="checkbox"
+                        checked={autoAdjustEnabled}
+                        onChange={(e) => handleToggleAutoAdjustEnabled(e.target.checked)}
+                        className="h-4 w-4 rounded border-slate-300 text-teal-700 focus:ring-teal-700"
+                      />
+                    </label>
+                  )}
+
+                  {isAutoAdjusting && autoAdjustProgress ? (
+                    <div className="space-y-2 rounded-xl border border-teal-200 bg-teal-50/60 p-3">
+                      <div className="flex items-center justify-between gap-2 text-xs text-teal-900 tabular-nums">
+                        <span className="inline-flex items-center gap-1.5 font-semibold">
+                          <Loader2 className="h-3.5 w-3.5 animate-spin text-teal-700" />
+                          Mendeteksi subjek &amp; barang...
+                        </span>
+                        <span className="font-bold">
+                          {autoAdjustProgress.done} / {autoAdjustProgress.total}
+                        </span>
+                      </div>
+                      <progress
+                        value={autoAdjustProgress.done}
+                        max={Math.max(1, autoAdjustProgress.total)}
+                        aria-label="Progres Auto-Adjust Foto"
+                        className="h-2 w-full overflow-hidden rounded-full bg-teal-100 [&::-webkit-progress-bar]:rounded-full [&::-webkit-progress-bar]:bg-teal-100 [&::-webkit-progress-value]:rounded-full [&::-webkit-progress-value]:bg-teal-700 [&::-moz-progress-bar]:rounded-full [&::-moz-progress-bar]:bg-teal-700"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleStopAutoAdjust}
+                        className="inline-flex min-h-[34px] w-full items-center justify-center gap-1.5 rounded-lg border border-teal-300 bg-white px-3 text-xs font-semibold text-teal-900 hover:bg-teal-50"
+                      >
+                        <Square className="h-3 w-3 fill-current" />
+                        <span>Hentikan Sementara (Hasil tersimpan)</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <button
+                        type="button"
+                        disabled={!canAdjustPhotos || photoAdjustStats.totalPhotos === 0}
+                        onClick={() => void runAutoAdjustBatch('current_page', false)}
+                        className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-teal-200 bg-teal-50 px-3 text-xs font-semibold text-teal-900 transition-colors hover:bg-teal-100 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <Sparkles className="h-3.5 w-3.5 text-teal-700" />
+                        <span>Auto-Adjust Halaman Ini</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={!canAdjustPhotos || photoAdjustStats.totalPhotos === 0}
+                        onClick={() =>
+                          void runAutoAdjustBatch(
+                            'all',
+                            photoAdjustStats.analyzedCount >= photoAdjustStats.totalPhotos &&
+                              photoAdjustStats.totalPhotos > 0
+                          )
+                        }
+                        className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-teal-700 px-3 text-xs font-semibold text-white transition-colors hover:bg-teal-800 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600"
+                      >
+                        <Sparkles className="h-3.5 w-3.5" />
+                        <span>
+                          {photoAdjustStats.analyzedCount >= photoAdjustStats.totalPhotos &&
+                          photoAdjustStats.totalPhotos > 0
+                            ? 'Analisis Ulang Semua'
+                            : photoAdjustStats.analyzedCount > 0
+                              ? `Lanjutkan Sisa (${photoAdjustStats.totalPhotos - photoAdjustStats.analyzedCount})`
+                              : `Auto-Adjust Semua (${photoAdjustStats.totalPhotos})`}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+
+                  <p className="text-[11px] leading-relaxed text-slate-500">
+                    Tips: Klik ikon <span className="font-semibold text-slate-700">Crop</span> di pojok kanan atas foto pada pratinjau untuk menyempurnakan zoom atau pangkasan tepi secara manual per foto.
+                  </p>
+                </div>
+              </section>
+            )}
           </div>
 
           {/* KOLOM KANAN: Ringkasan Kesiapan + Live Pratinjau Kertas F4 Portrait + Tombol Cetak */}
@@ -983,13 +1431,13 @@ export function MenuLaporanView({
                   )}
                 </section>
 
-                {/* Pratinjau Langsung Lembar F4 Portrait */}
+                {/* Pratinjau Langsung Lembar F4 Portrait / Landscape */}
                 <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
-                  {/* Toolbar Navigasi Halaman */}
+                  {/* Toolbar Navigasi Halaman & Orientasi Cepat */}
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
                     <div className="min-w-0">
                       <p className="text-xs font-bold text-slate-900">
-                        Pratinjau Kertas F4 Portrait
+                        Pratinjau Kertas F4 {orientation === 'landscape' ? 'Landscape' : 'Portrait'}
                       </p>
                       <p className="text-[11px] text-slate-500 tabular-nums">
                         {activePreviewPage
@@ -998,84 +1446,118 @@ export function MenuLaporanView({
                       </p>
                     </div>
 
-                    {reportPages.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {/* Quick Jump */}
-                        <div className="hidden items-center gap-1 rounded-lg bg-slate-100 p-0.5 sm:flex">
-                          <button
-                            type="button"
-                            onClick={() => setPreviewPageIndex(0)}
-                            className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                              previewPageIndex === 0
-                                ? 'bg-white text-slate-900 shadow-xs'
-                                : 'text-slate-600 hover:text-slate-900'
-                            }`}
-                          >
-                            Hal 1
-                          </button>
-                          {firstKpmPageIdx > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => setPreviewPageIndex(firstKpmPageIdx)}
-                              className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                                previewPageIndex === firstKpmPageIdx
-                                  ? 'bg-white text-slate-900 shadow-xs'
-                                  : 'text-slate-600 hover:text-slate-900'
-                              }`}
-                            >
-                              KPM 01
-                            </button>
-                          )}
-                          {reportPages.length > 1 && (
-                            <button
-                              type="button"
-                              onClick={() => setPreviewPageIndex(reportPages.length - 1)}
-                              className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                                previewPageIndex === reportPages.length - 1
-                                  ? 'bg-white text-slate-900 shadow-xs'
-                                  : 'text-slate-600 hover:text-slate-900'
-                              }`}
-                            >
-                              Akhir
-                            </button>
-                          )}
-                        </div>
-
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            disabled={previewPageIndex <= 0}
-                            onClick={() => setPreviewPageIndex((p) => Math.max(0, p - 1))}
-                            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
-                            aria-label="Halaman sebelumnya"
-                          >
-                            <ChevronLeft className="h-4 w-4" />
-                          </button>
-                          <span className="min-w-[54px] text-center font-mono text-xs font-semibold text-slate-700 tabular-nums">
-                            {previewPageIndex + 1}/{reportPages.length}
-                          </span>
-                          <button
-                            type="button"
-                            disabled={previewPageIndex >= reportPages.length - 1}
-                            onClick={() =>
-                              setPreviewPageIndex((p) =>
-                                Math.min(reportPages.length - 1, p + 1)
-                              )
-                            }
-                            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
-                            aria-label="Halaman berikutnya"
-                          >
-                            <ChevronRight className="h-4 w-4" />
-                          </button>
-                        </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {/* Quick Orientation Switcher */}
+                      <div className="flex items-center gap-0.5 rounded-lg bg-slate-100 p-0.5">
+                        <button
+                          type="button"
+                          onClick={() => setOrientation('portrait')}
+                          className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                            orientation === 'portrait'
+                              ? 'bg-white text-slate-900 shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          Portrait
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setOrientation('landscape')}
+                          className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                            orientation === 'landscape'
+                              ? 'bg-white text-slate-900 shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          Landscape
+                        </button>
                       </div>
-                    )}
+
+                      {reportPages.length > 0 && (
+                        <>
+                          {/* Quick Jump */}
+                          <div className="hidden items-center gap-1 rounded-lg bg-slate-100 p-0.5 sm:flex">
+                            <button
+                              type="button"
+                              onClick={() => setPreviewPageIndex(0)}
+                              className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                                previewPageIndex === 0
+                                  ? 'bg-white text-slate-900 shadow-xs'
+                                  : 'text-slate-600 hover:text-slate-900'
+                              }`}
+                            >
+                              Hal 1
+                            </button>
+                            {firstKpmPageIdx > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setPreviewPageIndex(firstKpmPageIdx)}
+                                className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                                  previewPageIndex === firstKpmPageIdx
+                                    ? 'bg-white text-slate-900 shadow-xs'
+                                    : 'text-slate-600 hover:text-slate-900'
+                                }`}
+                              >
+                                KPM 01
+                              </button>
+                            )}
+                            {reportPages.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => setPreviewPageIndex(reportPages.length - 1)}
+                                className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                                  previewPageIndex === reportPages.length - 1
+                                    ? 'bg-white text-slate-900 shadow-xs'
+                                    : 'text-slate-600 hover:text-slate-900'
+                                }`}
+                              >
+                                Akhir
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={previewPageIndex <= 0}
+                              onClick={() => setPreviewPageIndex((p) => Math.max(0, p - 1))}
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                              aria-label="Halaman sebelumnya"
+                            >
+                              <ChevronLeft className="h-4 w-4" />
+                            </button>
+                            <span className="min-w-[54px] text-center font-mono text-xs font-semibold text-slate-700 tabular-nums">
+                              {previewPageIndex + 1}/{reportPages.length}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={previewPageIndex >= reportPages.length - 1}
+                              onClick={() =>
+                                setPreviewPageIndex((p) =>
+                                  Math.min(reportPages.length - 1, p + 1)
+                                )
+                              }
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                              aria-label="Halaman berikutnya"
+                            >
+                              <ChevronRight className="h-4 w-4" />
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
                   </div>
 
-                  {/* Area Meja Kertas F4 Portrait */}
+                  {/* Area Meja Kertas F4 */}
                   <div className="bg-slate-100/90 p-3 sm:p-6">
                     {!activePreviewPage ? (
-                      <div className="mx-auto flex aspect-[215/330] max-w-[560px] flex-col items-center justify-center rounded-lg border border-dashed border-slate-300 bg-white p-6 text-center">
+                      <div
+                        className={`mx-auto flex flex-col items-center justify-center rounded-lg border border-dashed border-slate-300 bg-white p-6 text-center ${
+                          orientation === 'landscape'
+                            ? 'aspect-[330/215] max-w-[740px]'
+                            : 'aspect-[215/330] max-w-[560px]'
+                        }`}
+                      >
                         <ImageIcon className="h-9 w-9 text-slate-300" />
                         <p className="mt-2.5 text-sm font-semibold text-slate-700">
                           Belum Ada Foto Untuk Dicetak
@@ -1084,9 +1566,9 @@ export function MenuLaporanView({
                           Unggah foto intermezzo di panel kiri atau lengkapi Foto Penerima pada data KPM proposal ini.
                         </p>
                       </div>
-                    ) : (
+                    ) : orientation === 'portrait' ? (
                       <div className="mx-auto max-w-[580px]">
-                        {/* Lembar Kertas F4 Proporsional (215x330 mm) dengan Margin Asli:
+                        {/* Lembar Kertas F4 Portrait (215x330 mm):
                             Atas/Bawah 15/330 = 4.55% | Kanan 15/215 = 6.98% | Kiri 20/215 = 9.30% */}
                         <div className="aspect-[215/330] w-full bg-white shadow-md ring-1 ring-slate-300 pt-[4.55%] pb-[4.55%] pr-[6.98%] pl-[9.30%]">
                           {/* Bingkai Tabel Hitam Luar (180 x 300 mm) */}
@@ -1137,10 +1619,15 @@ export function MenuLaporanView({
                                 }
 
                                 if (cell.kind === 'intermezzo') {
+                                  const cropKey = getReportPhotoCropKey(cell);
+                                  const cellCrop = autoAdjustEnabled
+                                    ? getValidCropForCell(cell)
+                                    : null;
+                                  const hasZoom = Boolean(normalizePhotoSmartCropBox(cellCrop));
                                   return (
                                     <div
                                       key={cell.id}
-                                      className={`flex h-full w-full flex-col overflow-hidden p-1.5 sm:p-2 ${borderClasses}`}
+                                      className={`group relative flex h-full w-full flex-col overflow-hidden p-1.5 sm:p-2 ${borderClasses}`}
                                     >
                                       <button
                                         type="button"
@@ -1152,11 +1639,36 @@ export function MenuLaporanView({
                                         }
                                         className="flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-white"
                                       >
-                                        <DriveImage
+                                        <CroppedReportImage
                                           doc={cell.photo.file}
                                           alt={cell.caption || activePreviewPage.label}
-                                          className="max-h-full max-w-full object-contain"
+                                          crop={cellCrop}
                                         />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setEditingCropCell({
+                                            cropKey,
+                                            title: cell.caption || activePreviewPage.label,
+                                            doc: cell.photo.file,
+                                            kind: 'intermezzo',
+                                            photoSig: getReportPhotoSignature(cell.photo.file),
+                                          });
+                                        }}
+                                        title={
+                                          hasZoom
+                                            ? `Auto-Adjust aktif${cellCrop?.reason ? ` — ${cellCrop.reason}` : ''}. Klik untuk atur zoom.`
+                                            : 'Atur Mini-Zoom / Crop foto ini'
+                                        }
+                                        className={`absolute right-2 top-2 inline-flex h-6 w-6 items-center justify-center rounded-md border shadow-xs transition-opacity ${
+                                          hasZoom
+                                            ? 'border-teal-600 bg-teal-700/90 text-white opacity-85 hover:opacity-100'
+                                            : 'border-slate-300 bg-white/90 text-slate-700 opacity-0 group-hover:opacity-100 focus:opacity-100'
+                                        }`}
+                                      >
+                                        <Crop className="h-3 w-3" />
                                       </button>
                                       {showIntermezzoCaption && cell.caption?.trim() && (
                                         <p className="mt-1 shrink-0 truncate text-center text-[7px] text-black sm:text-[9px]">
@@ -1167,18 +1679,22 @@ export function MenuLaporanView({
                                   );
                                 }
 
-                                // cell.kind === 'kpm'
                                 const { prefix, suffix } = formatLaporanKpmHeaderParts(
                                   cell.slotNumber,
                                   cell.record.nama,
                                   cell.itemCode,
                                   kpmLabelFormat
                                 );
+                                const cropKey = getReportPhotoCropKey(cell);
+                                const cellCrop = autoAdjustEnabled
+                                  ? getValidCropForCell(cell)
+                                  : null;
+                                const hasZoom = Boolean(normalizePhotoSmartCropBox(cellCrop));
 
                                 return (
                                   <div
                                     key={cell.id}
-                                    className={`flex h-full w-full flex-col overflow-hidden p-1.5 sm:p-2 ${borderClasses}`}
+                                    className={`group relative flex h-full w-full flex-col overflow-hidden p-1.5 sm:p-2 ${borderClasses}`}
                                   >
                                     <p className="mb-1 shrink-0 truncate text-center text-[7px] leading-tight text-black sm:text-[9.5px]">
                                       <span className="font-bold">{prefix}</span>
@@ -1186,22 +1702,49 @@ export function MenuLaporanView({
                                     </p>
 
                                     {cell.file ? (
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          onPreviewDocument(
-                                            cell.file!,
-                                            `${prefix}${suffix}`
-                                          )
-                                        }
-                                        className="flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-white"
-                                      >
-                                        <DriveImage
-                                          doc={cell.file}
-                                          alt={`${prefix}${suffix}`}
-                                          className="max-h-full max-w-full object-contain"
-                                        />
-                                      </button>
+                                      <div className="relative flex min-h-0 flex-1 overflow-hidden bg-white">
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            onPreviewDocument(
+                                              cell.file!,
+                                              `${prefix}${suffix}`
+                                            )
+                                          }
+                                          className="flex h-full w-full items-center justify-center overflow-hidden bg-white"
+                                        >
+                                          <CroppedReportImage
+                                            doc={cell.file}
+                                            alt={`${prefix}${suffix}`}
+                                            crop={cellCrop}
+                                          />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            setEditingCropCell({
+                                              cropKey,
+                                              title: `${prefix}${suffix}`,
+                                              doc: cell.file!,
+                                              kind: 'kpm',
+                                              photoSig: getReportPhotoSignature(cell.file!),
+                                            });
+                                          }}
+                                          title={
+                                            hasZoom
+                                              ? `Auto-Adjust aktif${cellCrop?.reason ? ` — ${cellCrop.reason}` : ''}. Klik untuk atur zoom.`
+                                              : 'Atur Mini-Zoom / Crop foto ini'
+                                          }
+                                          className={`absolute right-1 top-1 inline-flex h-6 w-6 items-center justify-center rounded-md border shadow-xs transition-opacity ${
+                                            hasZoom
+                                              ? 'border-teal-600 bg-teal-700/90 text-white opacity-85 hover:opacity-100'
+                                              : 'border-slate-300 bg-white/90 text-slate-700 opacity-0 group-hover:opacity-100 focus:opacity-100'
+                                          }`}
+                                        >
+                                          <Crop className="h-3 w-3" />
+                                        </button>
+                                      </div>
                                     ) : (
                                       <div className="flex min-h-0 flex-1 flex-col items-center justify-center border border-dashed border-slate-300 bg-slate-50 px-2 text-center">
                                         <span className="text-[7px] font-semibold text-slate-500 sm:text-[9px]">
@@ -1216,7 +1759,6 @@ export function MenuLaporanView({
 
                             {/* Tabel Metadata Bawah (36/300 = 12%) */}
                             <div className="grid h-[12%] w-full shrink-0 grid-rows-[21%_29%_21%_29%] border-t border-black text-center leading-tight">
-                              {/* Row 1: PROGRAM | LOKASI */}
                               <div className="grid grid-cols-2 border-b border-black text-[6.5px] font-bold sm:text-[8.5px]">
                                 <div className="flex items-center justify-center border-r border-black px-1">
                                   PROGRAM
@@ -1226,7 +1768,6 @@ export function MenuLaporanView({
                                 </div>
                               </div>
 
-                              {/* Row 2: Value PROGRAM | Value LOKASI */}
                               <div className="grid grid-cols-2 border-b border-black text-[6.5px] uppercase sm:text-[8.5px]">
                                 <div className="flex items-center justify-center border-r border-black px-1.5">
                                   <span className="line-clamp-2">
@@ -1240,7 +1781,6 @@ export function MenuLaporanView({
                                 </div>
                               </div>
 
-                              {/* Row 3: KECAMATAN / KOTA | TAHUN | HALAMAN */}
                               <div className="grid grid-cols-4 border-b border-black text-[6.5px] font-bold sm:text-[8.5px]">
                                 <div className="col-span-2 flex items-center justify-center border-r border-black px-1">
                                   KECAMATAN / KOTA
@@ -1253,7 +1793,6 @@ export function MenuLaporanView({
                                 </div>
                               </div>
 
-                              {/* Row 4: Value KECAMATAN / KOTA | TAHUN | HALAMAN */}
                               <div className="grid grid-cols-4 text-[6.5px] uppercase sm:text-[8.5px]">
                                 <div className="col-span-2 flex items-center justify-center border-r border-black px-1.5">
                                   <span className="line-clamp-2 whitespace-pre-line leading-tight">
@@ -1272,9 +1811,289 @@ export function MenuLaporanView({
                         </div>
 
                         <p className="mt-2.5 text-center text-[11px] text-slate-500 tabular-nums">
-                          Skala pratinjau F4 Portrait · Margin kiri 2 cm disiapkan untuk jilid dokumen
+                          Skala pratinjau F4 Portrait (215 × 330 mm) · Margin kiri 2 cm untuk jilid dokumen
                         </p>
                       </div>
+                    ) : (
+                      /* F4 LANDSCAPE PREVIEW (330 x 215 mm) — Kiri: 2x2 Grid Foto, Kanan: Panel Kop & Identitas */
+                      (() => {
+                        const totalPhotosInReport = reportPages.reduce((acc, pg) => {
+                          return (
+                            acc +
+                            pg.cells.filter(
+                              (c) =>
+                                (c.kind === 'intermezzo' && hasRenderableMedia(c.photo.file)) ||
+                                (c.kind === 'kpm' && c.file && hasRenderableMedia(c.file))
+                            ).length
+                          );
+                        }, 0);
+                        const filledOnPage = activePreviewPage.cells.filter(
+                          (c) => c.kind !== 'empty'
+                        ).length;
+                        const middleHdr =
+                          activePreviewPage.kind === 'intermezzo-1'
+                            ? 'TOTAL\nGAMBAR'
+                            : activePreviewPage.kind === 'intermezzo-2'
+                              ? 'TOTAL\nPENERIMA'
+                              : 'TOTAL';
+                        const middleVal =
+                          activePreviewPage.kind === 'intermezzo-1'
+                            ? String(totalPhotosInReport)
+                            : activePreviewPage.kind === 'intermezzo-2'
+                              ? String(kpmStats.totalKpm)
+                              : String(filledOnPage);
+
+                        return (
+                          <div className="mx-auto max-w-[760px]">
+                            {/* Margin F4 Landscape (330x215 mm):
+                                Atas/Bawah 15/215 = 6.98% | Kanan 15/330 = 4.55% | Kiri 20/330 = 6.06% */}
+                            <div className="aspect-[330/215] w-full bg-white shadow-md ring-1 ring-slate-300 pt-[6.98%] pb-[6.98%] pr-[4.55%] pl-[6.06%]">
+                              {/* Bingkai Tabel Hitam Luar (295 x 185 mm) */}
+                              <div className="flex h-full w-full border border-black bg-white text-black">
+                                {/* Kiri: Grid Foto 2x2 (220/295 = 74.58%) */}
+                                <div className="grid h-full w-[74.58%] grid-cols-2 grid-rows-2 border-r border-black">
+                                  {activePreviewPage.cells.map((cell, idx) => {
+                                    const borderClasses = [
+                                      idx % 2 === 0 ? 'border-r border-black' : '',
+                                      idx < 2 ? 'border-b border-black' : '',
+                                    ].join(' ');
+
+                                    if (cell.kind === 'empty') {
+                                      return (
+                                        <div
+                                          key={cell.id}
+                                          className={`h-full w-full bg-white ${borderClasses}`}
+                                        />
+                                      );
+                                    }
+
+                                    if (cell.kind === 'intermezzo') {
+                                      const cropKey = getReportPhotoCropKey(cell);
+                                      const cellCrop = autoAdjustEnabled
+                                        ? getValidCropForCell(cell)
+                                        : null;
+                                      const hasZoom = Boolean(normalizePhotoSmartCropBox(cellCrop));
+                                      return (
+                                        <div
+                                          key={cell.id}
+                                          className={`group relative flex h-full w-full flex-col overflow-hidden p-1 sm:p-1.5 ${borderClasses}`}
+                                        >
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              onPreviewDocument(
+                                                cell.photo.file,
+                                                cell.caption || activePreviewPage.label
+                                              )
+                                            }
+                                            className="flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-white"
+                                          >
+                                            <CroppedReportImage
+                                              doc={cell.photo.file}
+                                              alt={cell.caption || activePreviewPage.label}
+                                              crop={cellCrop}
+                                            />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              setEditingCropCell({
+                                                cropKey,
+                                                title: cell.caption || activePreviewPage.label,
+                                                doc: cell.photo.file,
+                                                kind: 'intermezzo',
+                                                photoSig: getReportPhotoSignature(cell.photo.file),
+                                              });
+                                            }}
+                                            title={
+                                              hasZoom
+                                                ? `Auto-Adjust aktif${cellCrop?.reason ? ` — ${cellCrop.reason}` : ''}. Klik untuk atur zoom.`
+                                                : 'Atur Mini-Zoom / Crop foto ini'
+                                            }
+                                            className={`absolute right-1.5 top-1.5 inline-flex h-5 w-5 items-center justify-center rounded-md border shadow-xs transition-opacity ${
+                                              hasZoom
+                                                ? 'border-teal-600 bg-teal-700/90 text-white opacity-85 hover:opacity-100'
+                                                : 'border-slate-300 bg-white/90 text-slate-700 opacity-0 group-hover:opacity-100 focus:opacity-100'
+                                            }`}
+                                          >
+                                            <Crop className="h-3 w-3" />
+                                          </button>
+                                          {showIntermezzoCaption && cell.caption?.trim() && (
+                                            <p className="mt-0.5 shrink-0 truncate text-center text-[6px] text-black sm:text-[8px]">
+                                              {cell.caption}
+                                            </p>
+                                          )}
+                                        </div>
+                                      );
+                                    }
+
+                                    const { prefix, suffix } = formatLaporanKpmHeaderParts(
+                                      cell.slotNumber,
+                                      cell.record.nama,
+                                      cell.itemCode,
+                                      kpmLabelFormat
+                                    );
+                                    const cropKey = getReportPhotoCropKey(cell);
+                                    const cellCrop = autoAdjustEnabled
+                                      ? getValidCropForCell(cell)
+                                      : null;
+                                    const hasZoom = Boolean(normalizePhotoSmartCropBox(cellCrop));
+
+                                    return (
+                                      <div
+                                        key={cell.id}
+                                        className={`group relative flex h-full w-full flex-col overflow-hidden p-1 sm:p-1.5 ${borderClasses}`}
+                                      >
+                                        <p className="mb-0.5 shrink-0 truncate text-left text-[6.5px] leading-tight text-black sm:text-[8.5px]">
+                                          <span className="font-bold">{prefix}</span>
+                                          <span>{suffix}</span>
+                                        </p>
+
+                                        {cell.file ? (
+                                          <div className="relative flex min-h-0 flex-1 overflow-hidden bg-white">
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                onPreviewDocument(
+                                                  cell.file!,
+                                                  `${prefix}${suffix}`
+                                                )
+                                              }
+                                              className="flex h-full w-full items-center justify-center overflow-hidden bg-white"
+                                            >
+                                              <CroppedReportImage
+                                                doc={cell.file}
+                                                alt={`${prefix}${suffix}`}
+                                                crop={cellCrop}
+                                              />
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                setEditingCropCell({
+                                                  cropKey,
+                                                  title: `${prefix}${suffix}`,
+                                                  doc: cell.file!,
+                                                  kind: 'kpm',
+                                                  photoSig: getReportPhotoSignature(cell.file!),
+                                                });
+                                              }}
+                                              title={
+                                                hasZoom
+                                                  ? `Auto-Adjust aktif${cellCrop?.reason ? ` — ${cellCrop.reason}` : ''}. Klik untuk atur zoom.`
+                                                  : 'Atur Mini-Zoom / Crop foto ini'
+                                              }
+                                              className={`absolute right-1 top-1 inline-flex h-5 w-5 items-center justify-center rounded-md border shadow-xs transition-opacity ${
+                                                hasZoom
+                                                  ? 'border-teal-600 bg-teal-700/90 text-white opacity-85 hover:opacity-100'
+                                                  : 'border-slate-300 bg-white/90 text-slate-700 opacity-0 group-hover:opacity-100 focus:opacity-100'
+                                              }`}
+                                            >
+                                              <Crop className="h-3 w-3" />
+                                            </button>
+                                          </div>
+                                        ) : (
+                                          <div className="flex min-h-0 flex-1 flex-col items-center justify-center border border-dashed border-slate-300 bg-slate-50 px-1.5 text-center">
+                                            <span className="text-[6.5px] font-semibold text-slate-500 sm:text-[8px]">
+                                              Foto Penerima Belum Diunggah
+                                            </span>
+                                          </div>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+
+                                {/* Kanan: Panel Kop & Identitas 9 Baris (75/295 = 25.42%) */}
+                                <div className="grid h-full w-[25.42%] grid-rows-[21.6%_5.7%_12.2%_5.7%_12.2%_5.7%_14.8%_7.5%_14.6%] text-center leading-tight">
+                                  {/* Row 1: Logo + Kop Instansi */}
+                                  <div className="flex flex-col items-center justify-center overflow-hidden border-b border-black px-1 py-0.5">
+                                    {kopConfig.logoUrl ? (
+                                      <img
+                                        src={kopConfig.logoUrl}
+                                        alt="Logo Pemprov Kalbar"
+                                        referrerPolicy="no-referrer"
+                                        className="mb-0.5 h-[40%] max-w-[35%] object-contain"
+                                      />
+                                    ) : null}
+                                    <p className="line-clamp-2 text-[5px] font-bold leading-tight sm:text-[6.2px]">
+                                      {kopConfig.line1}
+                                    </p>
+                                    <p className="line-clamp-2 text-[4.5px] leading-tight sm:text-[5.5px]">
+                                      {kopConfig.line2} {kopConfig.line3}
+                                    </p>
+                                    <p className="truncate text-[4.5px] leading-tight sm:text-[5.3px]">
+                                      {kopConfig.line4}
+                                    </p>
+                                  </div>
+
+                                  {/* Row 2-3: PROGRAM */}
+                                  <div className="flex items-center justify-center border-b border-black px-1 text-[5.5px] font-bold sm:text-[8px]">
+                                    PROGRAM
+                                  </div>
+                                  <div className="flex items-center justify-center border-b border-black px-1.5 text-[5.5px] uppercase sm:text-[8px]">
+                                    <span className="line-clamp-3">
+                                      {programName.trim() || DEFAULT_PROPOSAL_PROGRAM_NAME}
+                                    </span>
+                                  </div>
+
+                                  {/* Row 4-5: LOKASI KEGIATAN */}
+                                  <div className="flex items-center justify-center border-b border-black px-1 text-[5.5px] font-bold sm:text-[8px]">
+                                    LOKASI KEGIATAN
+                                  </div>
+                                  <div className="flex items-center justify-center border-b border-black px-1.5 text-[5.5px] uppercase sm:text-[8px]">
+                                    <span className="line-clamp-3">
+                                      {lokasiOverride.trim() || defaultLocationMeta.lokasi}
+                                    </span>
+                                  </div>
+
+                                  {/* Row 6-7: KEC / KOTA */}
+                                  <div className="flex items-center justify-center border-b border-black px-1 text-[5.5px] font-bold sm:text-[8px]">
+                                    KEC / KOTA
+                                  </div>
+                                  <div className="flex items-center justify-center border-b border-black px-1.5 text-[5.5px] uppercase sm:text-[8px]">
+                                    <span className="line-clamp-3 whitespace-pre-line leading-tight">
+                                      {kecKotaOverride.trim() || defaultLocationMeta.kecamatanKota}
+                                    </span>
+                                  </div>
+
+                                  {/* Row 8: HAL | TOTAL | TAHUN */}
+                                  <div className="grid grid-cols-3 border-b border-black text-[5px] font-bold sm:text-[7px]">
+                                    <div className="flex items-center justify-center border-r border-black px-0.5">
+                                      HAL
+                                    </div>
+                                    <div className="flex items-center justify-center border-r border-black px-0.5 whitespace-pre-line leading-tight">
+                                      {middleHdr}
+                                    </div>
+                                    <div className="flex items-center justify-center px-0.5">
+                                      TAHUN
+                                    </div>
+                                  </div>
+
+                                  {/* Row 9: Values */}
+                                  <div className="grid grid-cols-3 text-[6px] sm:text-[8.5px] tabular-nums">
+                                    <div className="flex items-center justify-center border-r border-black px-0.5">
+                                      {activePreviewPage.pageNumber}
+                                    </div>
+                                    <div className="flex items-center justify-center border-r border-black px-0.5">
+                                      {middleVal}
+                                    </div>
+                                    <div className="flex items-center justify-center px-0.5">
+                                      {activeProposal.tahun || filterYear}
+                                    </div>
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+
+                            <p className="mt-2.5 text-center text-[11px] text-slate-500 tabular-nums">
+                              Skala pratinjau F4 Landscape (330 × 215 mm) · Format resmi panel kanan · Margin kiri 2 cm
+                            </p>
+                          </div>
+                        );
+                      })()
                     )}
                   </div>
 
@@ -1306,13 +2125,17 @@ export function MenuLaporanView({
                       {isExporting ? (
                         <>
                           <Loader2 className="h-4 w-4 animate-spin" />
-                          <span>Sedang Menyusun PDF F4 Portrait...</span>
+                          <span>
+                            Sedang Menyusun PDF F4{' '}
+                            {orientation === 'landscape' ? 'Landscape' : 'Portrait'}...
+                          </span>
                         </>
                       ) : (
                         <>
                           <Download className="h-4 w-4" />
                           <span className="tabular-nums">
-                            Download PDF Laporan ({reportPages.length} Halaman · F4 Portrait)
+                            Download PDF Laporan ({reportPages.length} Halaman · F4{' '}
+                            {orientation === 'landscape' ? 'Landscape' : 'Portrait'})
                           </span>
                         </>
                       )}
@@ -1324,6 +2147,36 @@ export function MenuLaporanView({
           </div>
         </div>
       </div>
+      {/* Modal Atur Zoom / Crop Per Foto */}
+      {editingCropCell && (
+        <ReportPhotoCropModal
+          title={editingCropCell.title}
+          doc={editingCropCell.doc}
+          initialCrop={localPhotoCrops[editingCropCell.cropKey] || null}
+          photoSig={editingCropCell.photoSig}
+          isAutoDetecting={isAutoAdjusting}
+          onAutoDetectSingle={
+            canAdjustPhotos
+              ? async () =>
+                  detectReportPhotoSmartCrop({
+                    docFile: editingCropCell.doc,
+                    kind: editingCropCell.kind,
+                    label: editingCropCell.title,
+                  })
+              : undefined
+          }
+          onSave={(nextCrop) => {
+            const nextMap = { ...localPhotoCrops };
+            if (nextCrop) {
+              nextMap[editingCropCell.cropKey] = nextCrop;
+            } else {
+              delete nextMap[editingCropCell.cropKey];
+            }
+            persistPhotoCrops(nextMap, true);
+          }}
+          onClose={() => setEditingCropCell(null)}
+        />
+      )}
     </div>
   );
 }
