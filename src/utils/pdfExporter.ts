@@ -63,6 +63,10 @@ import {
 } from './photoUploadManager';
 import { extractDriveFileId } from '../services/driveManager';
 import type { TroubleshootingReconcileResult } from './troubleshootingReconciler';
+import type {
+  ExcludeReconciledRow,
+  ExcludeReconcileResult,
+} from './troubleshootingExcludeParser';
 import {
   RabCalculatedSummary,
   formatRupiahCurrency,
@@ -10041,6 +10045,298 @@ export async function exportLaporanDokumentasiPortraitPdf({
 }
 
 export const exportLaporanDokumentasiPdf = exportLaporanDokumentasiPortraitPdf;
+
+export interface ExportExcludeVerificationPdfOptions {
+  result: ExcludeReconcileResult;
+  sortMode?: 'original' | 'desil';
+  filterMode?: 'all' | 'exclude_only' | 'aman_only';
+  includeMasdetaColumn?: boolean;
+  fileName?: string;
+}
+
+export async function exportExcludeVerificationPdf({
+  result,
+  sortMode = 'original',
+  filterMode = 'all',
+  includeMasdetaColumn = false,
+  fileName,
+}: ExportExcludeVerificationPdfOptions): Promise<{
+  savedFileName: string;
+  openedNative: boolean;
+  count: number;
+}> {
+  const { source, summary, targetProposalName } = result;
+
+  const filtered = result.rows.filter((r) => {
+    if (filterMode === 'exclude_only') return r.isExclude;
+    if (filterMode === 'aman_only') return !r.isExclude;
+    return true;
+  });
+
+  const sortedRows = [...filtered];
+  if (sortMode === 'desil') {
+    const desilRank = (d: string): number => {
+      const n = Number(d);
+      return Number.isFinite(n) && n > 0 ? n : 999;
+    };
+    sortedRows.sort((a, b) => {
+      const da = desilRank(a.desil);
+      const db = desilRank(b.desil);
+      if (da !== db) return da - db;
+      return a.no - b.no;
+    });
+  } else {
+    sortedRows.sort((a, b) => a.no - b.no);
+  }
+
+  // F4 Landscape (330mm x 216mm) agar 7-8 kolom (termasuk Alamat & Ket Bansos) terbaca lega & tajam
+  const pageW = 330;
+  const pageH = 216;
+  const marginX = 12;
+  const marginTop = 12;
+  const marginBottom = 12;
+
+  const doc = new jsPDF({
+    orientation: 'landscape',
+    unit: 'mm',
+    format: [pageW, pageH],
+    compress: true,
+  }) as AutoTableDoc;
+
+  const modeLabel =
+    filterMode === 'exclude_only'
+      ? 'KHUSUS DAFTAR EXCLUDE & JUDI ONLINE'
+      : filterMode === 'aman_only'
+        ? 'KHUSUS DAFTAR AMAN / BERSIH'
+        : sortMode === 'desil'
+          ? 'URUT PER DESIL (100% DATA ASLI DINAS)'
+          : 'URUTAN ASLI FILE DINAS';
+
+  const docTitle = `${(source.documentTitle || 'VERIFIKASI EXCLUDE BANSOS').toUpperCase()}`;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(12);
+  doc.setTextColor(15, 23, 42);
+  doc.text(docTitle, marginX, marginTop + 4);
+
+  const subParts = [
+    modeLabel,
+    `Total: ${summary.totalRows} KPM`,
+    `Exclude: ${summary.totalExclude} (Judi Online: ${summary.byCategory.exclude_judol})`,
+    `Aman: ${summary.totalAman}`,
+    targetProposalName ? `Audit MASDETA: ${targetProposalName}` : '',
+    'Verifikasi Deterministik (Tanpa AI)',
+  ].filter(Boolean);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.2);
+  doc.setTextColor(71, 85, 105);
+  doc.text(subParts.join('  |  '), marginX, marginTop + 9.2);
+
+  type TableRowMeta =
+    | { kind: 'group'; label: string }
+    | { kind: 'data'; row: ExcludeReconciledRow };
+
+  const tableEntries: TableRowMeta[] = [];
+  if (sortMode === 'desil') {
+    let lastDesil = '__NONE__';
+    for (const row of sortedRows) {
+      const d = row.desil && row.desil !== '-' ? `DESIL ${row.desil}` : 'DESIL TIDAK TERCATAT';
+      if (d !== lastDesil) {
+        const countInGroup = sortedRows.filter(
+          (x) => (x.desil && x.desil !== '-' ? `DESIL ${x.desil}` : 'DESIL TIDAK TERCATAT') === d
+        ).length;
+        const exclInGroup = sortedRows.filter(
+          (x) =>
+            (x.desil && x.desil !== '-' ? `DESIL ${x.desil}` : 'DESIL TIDAK TERCATAT') === d &&
+            x.isExclude
+        ).length;
+        tableEntries.push({
+          kind: 'group',
+          label: `${d}  (${countInGroup} KPM · ${exclInGroup} Exclude)`,
+        });
+        lastDesil = d;
+      }
+      tableEntries.push({ kind: 'data', row });
+    }
+  } else {
+    for (const row of sortedRows) {
+      tableEntries.push({ kind: 'data', row });
+    }
+  }
+
+  const head = includeMasdetaColumn
+    ? [['NO', 'NAMA', 'NIK', 'ALAMAT', 'DESIL', 'STATUS', 'KET BANSOS (ASLI DINAS)', 'POSISI MASDETA']]
+    : [['NO', 'NAMA', 'NIK', 'ALAMAT', 'DESIL', 'STATUS', 'KET BANSOS (ASLI DINAS)']];
+
+  const colCount = head[0].length;
+  const formatStatusCell = (row: ExcludeReconciledRow): string => {
+    switch (row.category) {
+      case 'exclude_judol':
+        return 'JUDI ONLINE';
+      case 'exclude_peruntukan':
+        return 'TIDAK SESUAI PERUNTUKAN';
+      case 'exclude_listrik':
+        return 'DAYA LISTRIK > 2200';
+      case 'exclude_burekol':
+        return 'GAGAL BUREKOL';
+      case 'exclude_lainnya':
+        return 'EXCLUDE';
+      default:
+        return 'AMAN';
+    }
+  };
+
+  const formatMasdetaCell = (row: ExcludeReconciledRow): string => {
+    if (!row.matched) return 'Belum di MASDETA';
+    const parts: string[] = [];
+    if (row.matched.slotNumber) {
+      parts.push(`Slot ${String(row.matched.slotNumber).padStart(2, '0')}`);
+    }
+    if (row.matched.record.item) {
+      parts.push(row.matched.record.item);
+    }
+    if (row.matched.record.validasi === 'rejected') {
+      parts.push('DITOLAK');
+    } else if (row.matched.record.validasi === 'pending') {
+      parts.push('DATABASE');
+    } else if (row.matched.proposalName && row.matched.proposalName !== '-') {
+      parts.push(row.matched.proposalName);
+    }
+    if (row.matched.hasReceivedGoods) {
+      parts.push('SUDAH TERIMA/HADIR');
+    }
+    return parts.join(' · ') || '-';
+  };
+
+  const body = tableEntries.map((entry) => {
+    if (entry.kind === 'group') {
+      return [
+        {
+          content: entry.label,
+          colSpan: colCount,
+          styles: {
+            fillColor: [226, 232, 240] as [number, number, number],
+            textColor: [15, 23, 42] as [number, number, number],
+            fontStyle: 'bold' as const,
+            halign: 'left' as const,
+            fontSize: 8.2,
+          },
+        },
+      ];
+    }
+    const r = entry.row;
+    const base = [
+      r.noText,
+      r.nama,
+      r.nik || '-',
+      r.alamat || '-',
+      r.desil || '-',
+      formatStatusCell(r),
+      r.keteranganBansos || '-',
+    ];
+    if (includeMasdetaColumn) {
+      base.push(formatMasdetaCell(r));
+    }
+    return base;
+  });
+
+  const usableW = pageW - marginX * 2; // 306 mm
+  const columnStyles: Record<number, Partial<Styles>> = includeMasdetaColumn
+    ? {
+        0: { cellWidth: 11, halign: 'center' },
+        1: { cellWidth: 42, halign: 'left', fontStyle: 'bold' },
+        2: { cellWidth: 33, halign: 'center' },
+        3: { cellWidth: 88, halign: 'left' },
+        4: { cellWidth: 13, halign: 'center', fontStyle: 'bold' },
+        5: { cellWidth: 32, halign: 'center', fontStyle: 'bold' },
+        6: { cellWidth: 51, halign: 'left' },
+        7: { cellWidth: usableW - (11 + 42 + 33 + 88 + 13 + 32 + 51), halign: 'left' },
+      }
+    : {
+        0: { cellWidth: 12, halign: 'center' },
+        1: { cellWidth: 48, halign: 'left', fontStyle: 'bold' },
+        2: { cellWidth: 35, halign: 'center' },
+        3: { cellWidth: 105, halign: 'left' },
+        4: { cellWidth: 14, halign: 'center', fontStyle: 'bold' },
+        5: { cellWidth: 34, halign: 'center', fontStyle: 'bold' },
+        6: { cellWidth: usableW - (12 + 48 + 35 + 105 + 14 + 34), halign: 'left' },
+      };
+
+  autoTable(doc, {
+    startY: marginTop + 13,
+    margin: { top: marginTop, right: marginX, bottom: marginBottom, left: marginX },
+    tableWidth: usableW,
+    head,
+    body,
+    theme: 'grid',
+    showHead: 'everyPage',
+    rowPageBreak: 'avoid',
+    styles: {
+      font: 'helvetica',
+      fontSize: 7.6,
+      minCellHeight: 7,
+      textColor: [15, 23, 42],
+      lineColor: [148, 163, 184],
+      lineWidth: 0.2,
+      valign: 'middle',
+      cellPadding: { top: 1.6, right: 1.8, bottom: 1.6, left: 1.8 },
+      overflow: 'linebreak',
+    },
+    headStyles: {
+      fillColor: [30, 41, 59],
+      textColor: [255, 255, 255],
+      fontStyle: 'bold',
+      fontSize: 7.8,
+      halign: 'center',
+      valign: 'middle',
+      lineColor: [30, 41, 59],
+      lineWidth: 0.25,
+    },
+    columnStyles,
+    didParseCell: (hookData) => {
+      if (hookData.section !== 'body') return;
+      const meta = tableEntries[hookData.row.index];
+      if (!meta || meta.kind !== 'data') return;
+      const r = meta.row;
+      if (r.category === 'exclude_judol') {
+        hookData.cell.styles.fillColor = [254, 242, 242];
+        if (hookData.column.index === 5 || hookData.column.index === 6) {
+          hookData.cell.styles.textColor = [185, 28, 28];
+          hookData.cell.styles.fontStyle = 'bold';
+        }
+      } else if (r.isExclude) {
+        hookData.cell.styles.fillColor = [255, 247, 237];
+        if (hookData.column.index === 5 || hookData.column.index === 6) {
+          hookData.cell.styles.textColor = [154, 52, 18];
+          hookData.cell.styles.fontStyle = 'bold';
+        }
+      } else if (hookData.column.index === 5) {
+        hookData.cell.styles.textColor = [6, 95, 70];
+      } else if (hookData.column.index === 6 && r.keteranganBansos !== '-') {
+        hookData.cell.styles.textColor = [6, 95, 70];
+      }
+    },
+  });
+
+  const slug = (source.documentTitle || 'Verifikasi_Exclude')
+    .replace(/[^\w\s-]/g, '')
+    .trim()
+    .replace(/\s+/g, '_')
+    .slice(0, 48);
+  const suffix =
+    filterMode === 'exclude_only'
+      ? 'Khusus_Exclude'
+      : filterMode === 'aman_only'
+        ? 'Khusus_Aman'
+        : sortMode === 'desil'
+          ? 'Per_Desil'
+          : 'Urutan_Asli';
+  const saved = await saveOrOpenPdfDocument(
+    doc,
+    fileName || `Cek_Exclude_${slug}_${suffix}`
+  );
+  return { ...saved, count: sortedRows.length };
+}
 
 
 

@@ -67,6 +67,7 @@ import {
 } from '../utils/imageProcessor';
 import { useIsDesktopWeb } from '../utils/platform';
 import { useOfflineStatus } from '../contexts/OfflineContext';
+import { TroubleshootingExcludePanel } from './TroubleshootingExcludePanel';
 
 interface TroubleshootingViewProps {
   records: KpmRecord[];
@@ -90,6 +91,7 @@ interface TroubleshootingViewProps {
 }
 
 type ProposalSourceMode = 'pdf' | 'database';
+type TroubleshootingToolMode = 'bast' | 'exclude';
 
 interface TroubleshootingRawSourceState {
   proposalRows: ProposalExtractedRow[];
@@ -100,6 +102,7 @@ interface TroubleshootingRawSourceState {
 }
 
 interface TroubleshootingWorkspaceCache {
+  activeToolMode: TroubleshootingToolMode;
   proposalMode: ProposalSourceMode;
   proposalPdfFile: File | null;
   selectedProposalId: string;
@@ -143,6 +146,7 @@ function createInitialTroubleshootingWorkspace(): TroubleshootingWorkspaceCache 
       if (raw) {
         const parsed = JSON.parse(raw) as Partial<TroubleshootingWorkspaceCache>;
         const hydrated: TroubleshootingWorkspaceCache = {
+          activeToolMode: parsed.activeToolMode === 'exclude' ? 'exclude' : 'bast',
           proposalMode: parsed.proposalMode === 'database' ? 'database' : 'pdf',
           proposalPdfFile: null,
           selectedProposalId: typeof parsed.selectedProposalId === 'string' ? parsed.selectedProposalId : '',
@@ -181,6 +185,7 @@ function createInitialTroubleshootingWorkspace(): TroubleshootingWorkspaceCache 
     // Abaikan jika sessionStorage tidak tersedia atau korup
   }
   const fresh: TroubleshootingWorkspaceCache = {
+    activeToolMode: 'bast',
     proposalMode: 'pdf',
     proposalPdfFile: null,
     selectedProposalId: '',
@@ -239,6 +244,9 @@ export function TroubleshootingView({
   }
   const initialCache = initialCacheRef.current;
 
+  const [activeToolMode, setActiveToolMode] = useState<TroubleshootingToolMode>(
+    initialCache.activeToolMode
+  );
   const [proposalMode, setProposalMode] = useState<ProposalSourceMode>(initialCache.proposalMode);
   const [proposalPdfFile, setProposalPdfFile] = useState<File | null>(initialCache.proposalPdfFile);
   const [selectedProposalId, setSelectedProposalId] = useState<string>(
@@ -305,6 +313,7 @@ export function TroubleshootingView({
 
   useEffect(() => {
     const nextCache: TroubleshootingWorkspaceCache = {
+      activeToolMode,
       proposalMode,
       proposalPdfFile,
       selectedProposalId,
@@ -325,6 +334,7 @@ export function TroubleshootingView({
     try {
       if (typeof window !== 'undefined' && window.sessionStorage) {
         const serializable = {
+          activeToolMode,
           proposalMode,
           selectedProposalId,
           rawSource,
@@ -345,6 +355,7 @@ export function TroubleshootingView({
       // Abaikan error kuota storage
     }
   }, [
+    activeToolMode,
     proposalMode,
     proposalPdfFile,
     selectedProposalId,
@@ -1170,9 +1181,11 @@ export function TroubleshootingView({
             <ArrowLeft className="h-5 w-5" />
           </button>
           <div className="min-w-0 flex-1">
-            <h1 className="truncate text-base font-bold text-slate-900">Troubleshooting</h1>
+            <h1 className="truncate text-base font-bold text-slate-900">
+              {activeToolMode === 'exclude' ? 'Troubleshooting · Cek Exclude' : 'Troubleshooting · Cek BAST'}
+            </h1>
           </div>
-          {hasWorkspaceData && (
+          {activeToolMode === 'bast' && hasWorkspaceData && (
             <button
               type="button"
               onClick={handleResetWorkspace}
@@ -1197,15 +1210,17 @@ export function TroubleshootingView({
               </button>
               <div className="min-w-0">
                 <h1 className="truncate text-xl font-bold tracking-tight text-slate-900">
-                  Troubleshooting Rekonsiliasi BAST
+                  Troubleshooting
                 </h1>
                 <p className="mt-0.5 truncate text-xs text-slate-500">
-                  Penyelarasan otomatis urutan KPM Proposal terhadap kuota resmi BAST Dinas
+                  {activeToolMode === 'exclude'
+                    ? 'Verifikasi akurat daftar Exclude, Judi Online & Keterangan Bansos dari Dinas (100% tanpa AI)'
+                    : 'Penyelarasan otomatis urutan KPM Proposal terhadap kuota resmi BAST Dinas'}
                 </p>
               </div>
             </div>
 
-            {hasWorkspaceData && (
+            {activeToolMode === 'bast' && hasWorkspaceData && (
               <button
                 type="button"
                 onClick={handleResetWorkspace}
@@ -1224,18 +1239,122 @@ export function TroubleshootingView({
           !isNativeApp ? 'mx-auto max-w-[1440px] md:px-6 md:pt-5' : ''
         }`}
       >
-        {isOffline && (
-          <div className="flex items-start gap-2.5 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
-            <p className="leading-relaxed">
-              Mode Offline Read-Only aktif. Analisis &amp; pratinjau PDF digital tetap berjalan
-              secara lokal, sedangkan aksi Apply memerlukan koneksi internet aktif.
-            </p>
-          </div>
-        )}
+        {/* 2 PILIHAN UTAMA TROUBLESHOOTING: 1. CEK BAST | 2. CEK EXCLUDE */}
+        <section
+          aria-label="Pilihan Menu Troubleshooting"
+          className="grid grid-cols-1 gap-3 sm:grid-cols-2"
+        >
+          <button
+            type="button"
+            onClick={() => setActiveToolMode('bast')}
+            className={`flex items-start gap-3 rounded-2xl border p-3.5 text-left transition-all md:p-4 ${
+              activeToolMode === 'bast'
+                ? 'border-teal-600 bg-teal-50/70 ring-1 ring-teal-600/30'
+                : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/70'
+            }`}
+          >
+            <div
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+                activeToolMode === 'bast'
+                  ? 'bg-teal-700 text-white'
+                  : 'bg-slate-100 text-slate-600'
+              }`}
+            >
+              <FileCheck2 className="h-5 w-5" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={`text-[11px] font-extrabold uppercase tracking-wider ${
+                    activeToolMode === 'bast' ? 'text-teal-700' : 'text-slate-400'
+                  }`}
+                >
+                  Pilihan 1
+                </span>
+                {activeToolMode === 'bast' && (
+                  <span className="rounded-md bg-teal-700 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                    Aktif
+                  </span>
+                )}
+              </div>
+              <p className="mt-0.5 text-sm font-bold text-slate-900">Cek BAST</p>
+              <p className="mt-0.5 text-xs leading-relaxed text-slate-600">
+                Rekonsiliasi urutan nomor KPM, baris kosong, dan kuota Proposal terhadap PDF BAST
+                Dinas
+              </p>
+            </div>
+          </button>
 
-        {/* PANEL INPUT DOKUMEN: 2 KOTAK UPLOAD BERDAMPINGAN */}
-        <section className="rounded-2xl border border-slate-200 bg-white p-4 md:p-5">
+          <button
+            type="button"
+            onClick={() => setActiveToolMode('exclude')}
+            className={`flex items-start gap-3 rounded-2xl border p-3.5 text-left transition-all md:p-4 ${
+              activeToolMode === 'exclude'
+                ? 'border-rose-600 bg-rose-50/70 ring-1 ring-rose-600/30'
+                : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/70'
+            }`}
+          >
+            <div
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+                activeToolMode === 'exclude'
+                  ? 'bg-rose-700 text-white'
+                  : 'bg-rose-50 text-rose-700'
+              }`}
+            >
+              <ShieldAlert className="h-5 w-5" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={`text-[11px] font-extrabold uppercase tracking-wider ${
+                    activeToolMode === 'exclude' ? 'text-rose-700' : 'text-slate-400'
+                  }`}
+                >
+                  Pilihan 2
+                </span>
+                <span className="rounded-md border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
+                  100% Tanpa AI
+                </span>
+                {activeToolMode === 'exclude' && (
+                  <span className="rounded-md bg-rose-700 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                    Aktif
+                  </span>
+                )}
+              </div>
+              <p className="mt-0.5 text-sm font-bold text-slate-900">
+                Cek Exclude (Judol &amp; Status Bansos)
+              </p>
+              <p className="mt-0.5 text-xs leading-relaxed text-slate-600">
+                Baca file PDF/Excel Dinas secara presisi anti-geser untuk cek status Judi Online,
+                Peruntukan, Listrik &gt; 2200, Burekol, dan audit silang MASDETA
+              </p>
+            </div>
+          </button>
+        </section>
+
+        {activeToolMode === 'exclude' ? (
+          <TroubleshootingExcludePanel
+            records={records}
+            proposals={proposals}
+            items={items}
+            wilayahList={wilayahList}
+            proposalSlotMap={proposalSlotMap}
+            onOpenProposalDetail={onOpenProposalDetail}
+          />
+        ) : (
+          <>
+            {isOffline && (
+              <div className="flex items-start gap-2.5 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                <p className="leading-relaxed">
+                  Mode Offline Read-Only aktif. Analisis &amp; pratinjau PDF digital tetap berjalan
+                  secara lokal, sedangkan aksi Apply memerlukan koneksi internet aktif.
+                </p>
+              </div>
+            )}
+
+            {/* PANEL INPUT DOKUMEN: 2 KOTAK UPLOAD BERDAMPINGAN */}
+            <section className="rounded-2xl border border-slate-200 bg-white p-4 md:p-5">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3.5">
             <div className="flex items-center gap-2.5">
               <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-teal-50 text-teal-700">
@@ -2883,6 +3002,8 @@ export function TroubleshootingView({
                 </div>
               </section>
             )}
+          </>
+        )}
           </>
         )}
       </div>
