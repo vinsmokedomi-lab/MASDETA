@@ -406,6 +406,17 @@ export function resolveBastScheduleBook(books?: ScheduleBook[]): ScheduleBook {
   );
 }
 
+export function resolvePembagianScheduleBook(books?: ScheduleBook[]): ScheduleBook {
+  const effectiveBooks = books && books.length > 0 ? books : DEFAULT_SCHEDULE_BOOKS;
+  return (
+    effectiveBooks.find((b) => /\bpembagian\b/i.test(b.title)) ||
+    effectiveBooks.find((b) => b.id === 'book-2') ||
+    effectiveBooks.find((b) => /\bpenyaluran\b/i.test(`${b.title} ${b.subtitle}`)) ||
+    effectiveBooks.find((b) => b.defaultCategory === 'distribusi') ||
+    effectiveBooks[0]
+  );
+}
+
 export interface ScheduleEventItem {
   id: string;
   title: string;

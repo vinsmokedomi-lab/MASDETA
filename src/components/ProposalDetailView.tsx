@@ -97,6 +97,7 @@ import {
   normalizePejabatNipNumber,
   resolveBastScheduleForProposal,
   resolveEffectiveBastConfig,
+  resolvePembagianExecutionStatusForProposal,
   resolveScheduleForProposal,
   resolveScheduleForProposalInBook,
   shouldAutoIncludeKelurahanColumn,
@@ -393,6 +394,17 @@ export function ProposalDetailView({
   const matchedSchedule = useMemo(
     () => resolveScheduleForProposal(proposal.namaProposal, proposal.tahun, schedules),
     [proposal.namaProposal, proposal.tahun, schedules]
+  );
+  const pembagianStatus = useMemo(
+    () =>
+      resolvePembagianExecutionStatusForProposal(
+        proposal.namaProposal,
+        proposal.tahun,
+        schedules,
+        scheduleBooks,
+        scheduleBookMap
+      ),
+    [proposal.namaProposal, proposal.tahun, schedules, scheduleBooks, scheduleBookMap]
   );
   const proposalBastLocationLabel = useMemo(
     () =>
@@ -2019,30 +2031,42 @@ export function ProposalDetailView({
               {proposal.namaProposal}
             </h2>
 
-            {/* Baris 2: Tipe & Tahun + Status Kunci */}
-            <div className="flex items-center justify-between gap-2 border-t border-slate-100 pt-2">
+            {/* Baris 2: Tipe & Tahun + Status Terlaksana & Kunci */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2">
               <p className="min-w-0 truncate text-xs font-semibold text-slate-700 tabular-nums whitespace-nowrap">
                 {proposal.tipe} · Tahun {proposal.tahun}
               </p>
 
-              <div
-                className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 py-1 text-[11px] font-semibold ${
-                  proposal.status === 'locked'
-                    ? 'bg-slate-900 text-white'
-                    : 'bg-teal-50 text-teal-800'
-                }`}
-              >
-                {proposal.status === 'locked' ? (
-                  <>
-                    <Lock className="h-3 w-3 shrink-0" />
-                    <span>Terkunci</span>
-                  </>
-                ) : (
-                  <>
-                    <Unlock className="h-3 w-3 shrink-0" />
-                    <span>Terbuka</span>
-                  </>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {pembagianStatus?.isExecuted && (
+                  <div
+                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-emerald-600 px-2 py-1 text-[11px] font-semibold text-white"
+                    title={`Sudah Terlaksana · Jadwal Pembagian: ${pembagianStatus.formattedDate}`}
+                  >
+                    <CheckCircle2 className="h-3 w-3 shrink-0" />
+                    <span>Sudah Terlaksana</span>
+                  </div>
                 )}
+
+                <div
+                  className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 py-1 text-[11px] font-semibold ${
+                    proposal.status === 'locked'
+                      ? 'bg-slate-900 text-white'
+                      : 'bg-teal-50 text-teal-800'
+                  }`}
+                >
+                  {proposal.status === 'locked' ? (
+                    <>
+                      <Lock className="h-3 w-3 shrink-0" />
+                      <span>Terkunci</span>
+                    </>
+                  ) : (
+                    <>
+                      <Unlock className="h-3 w-3 shrink-0" />
+                      <span>Terbuka</span>
+                    </>
+                  )}
+                </div>
               </div>
             </div>
 

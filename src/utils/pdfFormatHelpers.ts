@@ -18,6 +18,7 @@ import {
   SptjmTemplateConfig,
   WilayahKabKota,
   resolveBastScheduleBook,
+  resolvePembagianScheduleBook,
   resolveScheduleBookId,
 } from '../types/kpm';
 import {
@@ -911,6 +912,44 @@ export function resolveBastScheduleForProposal(
     if (yearCmp !== 0) return yearCmp;
     return (b.targetDate || '').localeCompare(a.targetDate || '');
   })[0];
+}
+
+export interface ProposalPembagianStatus {
+  isExecuted: boolean;
+  schedule: ScheduleEventItem;
+  formattedDate: string;
+}
+
+export function resolvePembagianExecutionStatusForProposal(
+  proposalName: string | undefined,
+  tahun: string | undefined,
+  schedules: ScheduleEventItem[] = [],
+  scheduleBooks?: ScheduleBook[],
+  scheduleBookMap: Record<string, string> = {},
+  todayIso: string = getTodayLocalIsoDate()
+): ProposalPembagianStatus | null {
+  const targetName = (proposalName || '').trim().toLowerCase();
+  if (!targetName || !Array.isArray(schedules) || schedules.length === 0) return null;
+  const pembagianBook = resolvePembagianScheduleBook(scheduleBooks);
+  const matched = resolveScheduleForProposalInBook(
+    proposalName,
+    tahun,
+    schedules,
+    pembagianBook.id,
+    scheduleBooks,
+    scheduleBookMap
+  );
+  if (!matched) return null;
+
+  const scheduleIso = normalizeIsoDateInput(matched.targetDate);
+  const isPastDate = Boolean(scheduleIso && todayIso && scheduleIso < todayIso);
+  const isExecuted = Boolean(matched.completed || isPastDate);
+
+  return {
+    isExecuted,
+    schedule: matched,
+    formattedDate: formatScheduleIndonesianDate(matched.targetDate, matched.targetDay),
+  };
 }
 
 export function applyBastScheduleDateToBastConfig(

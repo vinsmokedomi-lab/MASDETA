@@ -13756,6 +13756,9 @@ export default function App() {
                 proposals={proposals}
                 records={records}
                 wilayahList={wilayahList}
+                schedules={schedulesWithBooks}
+                scheduleBooks={scheduleBooksState.books}
+                scheduleBookMap={scheduleBooksState.scheduleBookMap}
                 yearOptions={allKnownYears}
                 selectedYear={selectedYear}
                 onChangeYear={setSelectedYear}

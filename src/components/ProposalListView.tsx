@@ -20,6 +20,8 @@ import {
   ProposalLockStatus,
   ProposalRecord,
   ProposalTipe,
+  ScheduleBook,
+  ScheduleEventItem,
   WilayahKabKota,
 } from '../types/kpm';
 import {
@@ -28,6 +30,10 @@ import {
   sortKecamatanCategoryNames,
   sortProposalsWithinKecamatan,
 } from '../utils/imageProcessor';
+import {
+  ProposalPembagianStatus,
+  resolvePembagianExecutionStatusForProposal,
+} from '../utils/pdfFormatHelpers';
 import { FilterSelect, SegmentedTabs } from './FormControls';
 import { SwipeAction, SwipeableRow } from './SwipeableRow';
 import { useIsDesktopWeb } from '../utils/platform';
@@ -37,6 +43,9 @@ interface ProposalListViewProps {
   proposals: ProposalRecord[];
   records: KpmRecord[];
   wilayahList?: WilayahKabKota[];
+  schedules?: ScheduleEventItem[];
+  scheduleBooks?: ScheduleBook[];
+  scheduleBookMap?: Record<string, string>;
   yearOptions?: string[];
   selectedYear: string;
   onChangeYear: (year: string) => void;
@@ -53,6 +62,9 @@ export function ProposalListView({
   proposals,
   records,
   wilayahList = INITIAL_WILAYAH_LIST,
+  schedules = [],
+  scheduleBooks,
+  scheduleBookMap = {},
   yearOptions: extraYearOptions,
   selectedYear,
   onChangeYear,
@@ -139,6 +151,24 @@ export function ProposalListView({
     }
     return map;
   }, [yearScopedProposals, records, selectedYear]);
+
+  const pembagianStatusByProposalId = useMemo(() => {
+    const map = new Map<string, ProposalPembagianStatus>();
+    if (!schedules || schedules.length === 0) return map;
+    for (const prop of yearScopedProposals) {
+      const status = resolvePembagianExecutionStatusForProposal(
+        prop.namaProposal,
+        prop.tahun,
+        schedules,
+        scheduleBooks,
+        scheduleBookMap
+      );
+      if (status) {
+        map.set(prop.id, status);
+      }
+    }
+    return map;
+  }, [yearScopedProposals, schedules, scheduleBooks, scheduleBookMap]);
 
   const filteredProposals = useMemo(() => {
     const q = debouncedQuery.trim().toLowerCase();
@@ -567,6 +597,8 @@ export function ProposalListView({
                                 penerimaPhotoCount: 0,
                               };
                               const isLocked = prop.status === 'locked';
+                              const pembagianStatus = pembagianStatusByProposalId.get(prop.id);
+                              const isPembagianExecuted = Boolean(pembagianStatus?.isExecuted);
                               const targetQuota = prop.jumlahKpm ?? 66;
                               const pctQuota =
                                 targetQuota > 0
@@ -588,12 +620,21 @@ export function ProposalListView({
                                   }}
                                   className="group grid cursor-pointer grid-cols-[minmax(0,2.4fr)_130px_210px_175px_136px] items-center gap-3 px-4 py-3 transition-colors hover:bg-teal-50/40 focus:outline-none focus-visible:bg-teal-50/60"
                                 >
-                                  {/* Col 1: Nama Proposal + Inline Lock/Photo info */}
+                                  {/* Col 1: Nama Proposal + Inline Pembagian/Lock/Photo info */}
                                   <div className="min-w-0 pr-2">
-                                    <div className="flex items-center gap-2">
+                                    <div className="flex min-w-0 items-center gap-2">
                                       <p className="truncate text-sm font-semibold text-slate-900 group-hover:text-teal-800">
                                         {prop.namaProposal}
                                       </p>
+                                      {isPembagianExecuted && (
+                                        <span
+                                          className="inline-flex shrink-0 items-center gap-1 rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow-xs"
+                                          title={`Sudah Terlaksana · Jadwal Pembagian: ${pembagianStatus?.formattedDate || ''}`}
+                                        >
+                                          <CheckCircle2 className="h-2.5 w-2.5" />
+                                          <span>Sudah Terlaksana</span>
+                                        </span>
+                                      )}
                                       {isLocked && (
                                         <span
                                           className="inline-flex shrink-0 items-center gap-1 rounded bg-slate-900 px-1.5 py-0.5 text-[10px] font-semibold text-white"
@@ -730,6 +771,8 @@ export function ProposalListView({
                             penerimaPhotoCount: 0,
                           };
                           const isLocked = prop.status === 'locked';
+                          const pembagianStatus = pembagianStatusByProposalId.get(prop.id);
+                          const isPembagianExecuted = Boolean(pembagianStatus?.isExecuted);
                           const targetQuota = prop.jumlahKpm ?? 66;
                           const pctQuota =
                             targetQuota > 0
@@ -788,9 +831,20 @@ export function ProposalListView({
                                   className="min-w-0 flex-1 text-left"
                                 >
                                   <div className="flex items-center justify-between gap-2">
-                                    <p className="truncate text-sm font-semibold text-slate-900">
-                                      {prop.namaProposal}
-                                    </p>
+                                    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                                      <p className="truncate text-sm font-semibold text-slate-900">
+                                        {prop.namaProposal}
+                                      </p>
+                                      {isPembagianExecuted && (
+                                        <span
+                                          className="inline-flex shrink-0 items-center gap-1 rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow-xs"
+                                          title={`Sudah Terlaksana · Jadwal Pembagian: ${pembagianStatus?.formattedDate || ''}`}
+                                        >
+                                          <CheckCircle2 className="h-2.5 w-2.5" />
+                                          <span>Sudah Terlaksana</span>
+                                        </span>
+                                      )}
+                                    </div>
                                     <span className="shrink-0 text-xs font-bold text-slate-900 tabular-nums">
                                       {st.kpmCount}/{targetQuota}
                                     </span>
