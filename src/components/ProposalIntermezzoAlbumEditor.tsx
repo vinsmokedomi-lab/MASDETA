@@ -1,14 +1,19 @@
-import { ChangeEvent, useRef, useState } from 'react';
+import { ChangeEvent, DragEvent, useEffect, useRef, useState } from 'react';
 import {
-  AlertTriangle,
-  ChevronLeft,
-  ChevronRight,
+  AlertCircle,
+  ArrowLeft,
+  ArrowRight,
+  Camera,
   Eye,
   ImagePlus,
   Loader2,
   Trash2,
+  Upload,
 } from 'lucide-react';
-import { DEFAULT_PROPOSAL_PROGRAM_NAME } from '../data/kpmOptions';
+import {
+  DEFAULT_PROPOSAL_PROGRAM_NAME,
+  PROPOSAL_PROGRAM_OPTIONS,
+} from '../data/kpmOptions';
 import {
   DEFAULT_PROPOSAL_REPORT_ALBUM,
   KpmDocumentFile,
@@ -16,480 +21,708 @@ import {
   ProposalReportAlbumPhoto,
 } from '../types/kpm';
 import {
-  hasRenderableMedia,
   removeDocumentFromDrive,
   uploadImageDocumentToDrive,
 } from '../utils/imageProcessor';
 import { useOfflineStatus } from '../contexts/OfflineContext';
 import { DriveImage } from './DriveImage';
-import { DocumentLightbox } from './DocumentLightbox';
 
-type AlbumSectionKey = keyof ProposalReportAlbum;
+const CUSTOM_PROGRAM_SENTINEL = '__custom__';
+const MAX_REPORT_PHOTOS_PER_SECTION = 4;
+const MAX_ARCHIVE_PHOTOS_PER_SECTION = 24;
+
+type AlbumSectionKey =
+  | 'page1Photos'
+  | 'page2Photos'
+  | 'closingPhotos'
+  | 'resesPhotos'
+  | 'otherPhotos';
 
 interface AlbumSectionMeta {
   key: AlbumSectionKey;
   shortLabel: string;
   title: string;
   description: string;
-  maxCount?: number;
+  placeholderCaption: string;
+  maxPhotos: number;
+  isReportSection: boolean;
 }
 
 const ALBUM_SECTIONS: AlbumSectionMeta[] = [
   {
     key: 'page1Photos',
-    shortLabel: 'Simbolis',
-    title: 'Foto Penyerahan Simbolis',
-    description: 'Ditampilkan pada Halaman 1 (Intermezzo Simbolis) laporan LPJ · Maksimal 4 foto.',
-    maxCount: 4,
+    shortLabel: 'Hal. 1 · Simbolis',
+    title: 'Halaman 1 — Penyerahan Simbolis',
+    description:
+      'Maksimal 4 foto penyerahan bantuan secara simbolis kepada perwakilan KPM pada halaman pembuka laporan F4.',
+    placeholderCaption: 'Contoh: Penyerahan simbolis paket bantuan usaha',
+    maxPhotos: MAX_REPORT_PHOTOS_PER_SECTION,
+    isReportSection: true,
   },
   {
     key: 'page2Photos',
-    shortLabel: 'Barang',
-    title: 'Dokumentasi Barang Bantuan',
-    description: 'Ditampilkan pada Halaman 2 (Intermezzo Barang) laporan LPJ · Maksimal 4 foto.',
-    maxCount: 4,
+    shortLabel: 'Hal. 2 · Barang',
+    title: 'Halaman 2 — Dokumentasi Barang Bantuan',
+    description:
+      'Maksimal 4 foto unit/tumpukan barang bantuan sebelum atau saat penyaluran pada halaman kedua laporan F4.',
+    placeholderCaption: 'Contoh: Unit bantuan peralatan usaha siap salur',
+    maxPhotos: MAX_REPORT_PHOTOS_PER_SECTION,
+    isReportSection: true,
   },
   {
     key: 'closingPhotos',
     shortLabel: 'Penutup',
-    title: 'Foto Penutup Kegiatan',
-    description: 'Ditampilkan pada bagian akhir laporan LPJ · Maksimal 4 foto.',
-    maxCount: 4,
+    title: 'Foto Penutup Laporan (Opsional)',
+    description:
+      'Maksimal 4 foto dokumentasi bersama spanduk kegiatan atau penandatanganan BAST. Masuk ke akhir laporan F4.',
+    placeholderCaption: 'Contoh: Foto bersama penerima bantuan & penandatanganan BAST',
+    maxPhotos: MAX_REPORT_PHOTOS_PER_SECTION,
+    isReportSection: true,
   },
   {
     key: 'resesPhotos',
-    shortLabel: 'Reses',
-    title: 'Arsip Foto Reses',
-    description: 'Arsip foto kegiatan reses atau sosialisasi terkait proposal.',
+    shortLabel: 'Foto Reses',
+    title: 'Arsip Foto Reses (Tidak Masuk Laporan F4)',
+    description:
+      'Penyimpanan khusus dokumentasi reses di lokasi proposal ini (maks. 24 foto). Disimpan rapi per proposal untuk berkas laporan terpisah — tidak dicetak di Laporan Dokumentasi F4.',
+    placeholderCaption: 'Contoh: Dokumentasi reses anggota dewan bersama warga',
+    maxPhotos: MAX_ARCHIVE_PHOTOS_PER_SECTION,
+    isReportSection: false,
   },
   {
     key: 'otherPhotos',
-    shortLabel: 'Lainnya',
-    title: 'Arsip Foto Lainnya',
-    description: 'Dokumentasi pendukung tambahan di luar slot intermezzo utama.',
+    shortLabel: 'Foto Lainnya',
+    title: 'Arsip Foto Lainnya (Tidak Masuk Laporan F4)',
+    description:
+      'Penyimpanan dokumentasi pendukung lain di lokasi proposal ini (maks. 24 foto). Tidak dimasukkan ke dalam cetakan Laporan Dokumentasi F4.',
+    placeholderCaption: 'Contoh: Dokumentasi tambahan lapangan / koordinasi',
+    maxPhotos: MAX_ARCHIVE_PHOTOS_PER_SECTION,
+    isReportSection: false,
   },
 ];
 
-export function normalizeProposalReportAlbum(
-  raw?: Partial<ProposalReportAlbum> | null
-): ProposalReportAlbum {
-  return {
-    page1Photos: Array.isArray(raw?.page1Photos) ? raw!.page1Photos : [],
-    page2Photos: Array.isArray(raw?.page2Photos) ? raw!.page2Photos : [],
-    closingPhotos: Array.isArray(raw?.closingPhotos) ? raw!.closingPhotos : [],
-    resesPhotos: Array.isArray(raw?.resesPhotos) ? raw!.resesPhotos : [],
-    otherPhotos: Array.isArray(raw?.otherPhotos) ? raw!.otherPhotos : [],
-  };
+export interface ProposalProgramSelectorProps {
+  id?: string;
+  label?: string;
+  value: string;
+  disabled?: boolean;
+  helperText?: string;
+  onChange: (nextValue: string) => void;
 }
 
 export function ProposalProgramSelector({
-  id,
+  id = 'prop-nama-program',
+  label = 'Nama Program',
   value,
-  disabled,
+  disabled = false,
+  helperText = 'Tampil pada bagian PROGRAM di Laporan Dokumentasi. Gunakan istilah program usaha / peralatan kerja sesuai kegiatan Dinas Sosial.',
   onChange,
-}: {
-  id: string;
-  value: string;
-  disabled?: boolean;
-  onChange: (nextProgram: string) => void;
-}) {
+}: ProposalProgramSelectorProps) {
+  const trimmedValue = value.trim();
+  const isKnownPreset = PROPOSAL_PROGRAM_OPTIONS.some(
+    (opt) => opt.toLowerCase() === trimmedValue.toLowerCase()
+  );
+  const [customMode, setCustomMode] = useState<boolean>(
+    Boolean(trimmedValue) && !isKnownPreset
+  );
+
+  useEffect(() => {
+    const nextTrimmed = value.trim();
+    if (!nextTrimmed) return;
+    const matchesPreset = PROPOSAL_PROGRAM_OPTIONS.some(
+      (opt) => opt.toLowerCase() === nextTrimmed.toLowerCase()
+    );
+    if (!matchesPreset) {
+      setCustomMode(true);
+    }
+  }, [value]);
+
+  const matchedPreset =
+    PROPOSAL_PROGRAM_OPTIONS.find(
+      (opt) => opt.toLowerCase() === trimmedValue.toLowerCase()
+    ) || '';
+
+  const selectValue = customMode
+    ? CUSTOM_PROGRAM_SENTINEL
+    : matchedPreset || DEFAULT_PROPOSAL_PROGRAM_NAME;
+
+  const handleSelectChange = (e: ChangeEvent<HTMLSelectElement>) => {
+    const next = e.target.value;
+    if (next === CUSTOM_PROGRAM_SENTINEL) {
+      setCustomMode(true);
+      if (isKnownPreset) {
+        onChange('');
+      }
+      return;
+    }
+    setCustomMode(false);
+    onChange(next);
+  };
+
   return (
     <div>
-      <label htmlFor={id} className="block text-xs font-semibold text-slate-700">
-        Nama Program
-      </label>
-      <input
+      <div className="flex items-center justify-between gap-2">
+        <label htmlFor={id} className="block text-xs font-semibold text-slate-700">
+          {label}
+        </label>
+        <span className="text-[11px] text-slate-400">Untuk Laporan &amp; Identitas</span>
+      </div>
+
+      <select
         id={id}
-        type="text"
-        value={value}
         disabled={disabled}
-        placeholder={DEFAULT_PROPOSAL_PROGRAM_NAME}
-        onChange={(e) => onChange(e.target.value)}
-        className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500"
-      />
+        value={selectValue}
+        onChange={handleSelectChange}
+        className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 transition-colors focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-600"
+      >
+        {PROPOSAL_PROGRAM_OPTIONS.map((opt) => (
+          <option key={opt} value={opt}>
+            {opt}
+          </option>
+        ))}
+        <option value={CUSTOM_PROGRAM_SENTINEL}>Lainnya (Ketik Nama Program Sendiri)...</option>
+      </select>
+
+      {customMode && (
+        <input
+          id={`${id}-custom`}
+          type="text"
+          disabled={disabled}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder="Contoh: Bantuan Peralatan Usaha Ekonomi Produktif"
+          className="mt-2 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-600"
+        />
+      )}
+
+      {helperText && (
+        <p className="mt-1.5 text-[11px] leading-relaxed text-slate-500">{helperText}</p>
+      )}
     </div>
   );
 }
 
+export interface ProposalIntermezzoAlbumEditorProps {
+  album?: ProposalReportAlbum;
+  disabled?: boolean;
+  compact?: boolean;
+  onChange: (nextAlbum: ProposalReportAlbum) => void;
+  onPreviewDocument: (file: KpmDocumentFile, title: string) => void;
+}
+
+export function normalizeProposalReportAlbum(
+  album?: Partial<ProposalReportAlbum> | null
+): ProposalReportAlbum {
+  if (!album || typeof album !== 'object') {
+    return {
+      page1Photos: [],
+      page2Photos: [],
+      closingPhotos: [],
+      resesPhotos: [],
+      otherPhotos: [],
+    };
+  }
+  const sanitizeList = (list: unknown, maxLen: number): ProposalReportAlbumPhoto[] => {
+    if (!Array.isArray(list)) return [];
+    return list
+      .filter(
+        (item): item is ProposalReportAlbumPhoto =>
+          Boolean(
+            item &&
+              typeof item === 'object' &&
+              typeof (item as ProposalReportAlbumPhoto).id === 'string' &&
+              (item as ProposalReportAlbumPhoto).file
+          )
+      )
+      .slice(0, maxLen);
+  };
+  return {
+    page1Photos: sanitizeList(album.page1Photos, MAX_REPORT_PHOTOS_PER_SECTION),
+    page2Photos: sanitizeList(album.page2Photos, MAX_REPORT_PHOTOS_PER_SECTION),
+    closingPhotos: sanitizeList(album.closingPhotos, MAX_REPORT_PHOTOS_PER_SECTION),
+    resesPhotos: sanitizeList(album.resesPhotos, MAX_ARCHIVE_PHOTOS_PER_SECTION),
+    otherPhotos: sanitizeList(album.otherPhotos, MAX_ARCHIVE_PHOTOS_PER_SECTION),
+  };
+}
+
 export function ProposalIntermezzoAlbumEditor({
   album = DEFAULT_PROPOSAL_REPORT_ALBUM,
-  compact = false,
   disabled = false,
+  compact = false,
   onChange,
   onPreviewDocument,
-}: {
-  album: ProposalReportAlbum;
-  compact?: boolean;
-  disabled?: boolean;
-  onChange: (nextAlbum: ProposalReportAlbum) => void;
-  onPreviewDocument?: (file: KpmDocumentFile, title: string) => void;
-}) {
+}: ProposalIntermezzoAlbumEditorProps) {
   const { isOffline } = useOfflineStatus();
   const effectiveDisabled = disabled || isOffline;
-  const norm = normalizeProposalReportAlbum(album);
+  const normalizedAlbum = normalizeProposalReportAlbum(album);
 
-  const [activeSection, setActiveSection] = useState<AlbumSectionKey>('page1Photos');
-  const [isUploading, setIsUploading] = useState(false);
-  const [uploadProgressText, setUploadProgressText] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<AlbumSectionKey>('page1Photos');
+  const [isDragging, setIsDragging] = useState(false);
+  const [uploadingLabel, setUploadingLabel] = useState<string | null>(null);
   const [deletingPhotoId, setDeletingPhotoId] = useState<string | null>(null);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [localPreview, setLocalPreview] = useState<{ file: KpmDocumentFile; title: string } | null>(
-    null
-  );
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
 
-  const sectionMeta =
-    ALBUM_SECTIONS.find((s) => s.key === activeSection) || ALBUM_SECTIONS[0];
-  const currentList = (norm[activeSection] || []) as ProposalReportAlbumPhoto[];
-  const isAtLimit =
-    typeof sectionMeta.maxCount === 'number' && currentList.length >= sectionMeta.maxCount;
+  const activeMeta =
+    ALBUM_SECTIONS.find((s) => s.key === activeTab) || ALBUM_SECTIONS[0];
+  const currentPhotos = normalizedAlbum[activeTab] || [];
+  const maxForSection = activeMeta.maxPhotos;
+  const remainingSlots = Math.max(0, maxForSection - currentPhotos.length);
+  const isBusy = Boolean(uploadingLabel) || Boolean(deletingPhotoId);
 
-  const openPreview = (photo: ProposalReportAlbumPhoto, idx: number) => {
-    const title =
-      photo.caption?.trim() || `${sectionMeta.title} #${idx + 1}`;
-    if (onPreviewDocument) {
-      onPreviewDocument(photo.file, title);
-    } else {
-      setLocalPreview({ file: photo.file, title });
-    }
+  const commitSection = (sectionKey: AlbumSectionKey, nextList: ProposalReportAlbumPhoto[]) => {
+    const secMeta = ALBUM_SECTIONS.find((s) => s.key === sectionKey);
+    const limit = secMeta?.maxPhotos ?? MAX_REPORT_PHOTOS_PER_SECTION;
+    onChange({
+      ...normalizedAlbum,
+      [sectionKey]: nextList.slice(0, limit),
+    });
   };
 
-  const handleUploadFiles = async (e: ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || []);
-    e.target.value = '';
-    if (files.length === 0 || effectiveDisabled || isUploading) return;
+  const handleUploadFiles = async (fileList: FileList | File[] | null) => {
+    if (!fileList || effectiveDisabled || isBusy) return;
+    const files = Array.from(fileList).filter((f) => f && f.size > 0);
+    if (files.length === 0) return;
 
-    setErrorMessage(null);
-    const remaining =
-      typeof sectionMeta.maxCount === 'number'
-        ? Math.max(0, sectionMeta.maxCount - currentList.length)
-        : files.length;
+    setLocalError(null);
+    setConfirmDeleteId(null);
 
-    if (remaining <= 0) {
-      setErrorMessage(
-        `Slot "${sectionMeta.shortLabel}" sudah penuh (${sectionMeta.maxCount} foto). Hapus salah satu foto terlebih dahulu.`
+    const available = maxForSection - currentPhotos.length;
+    if (available <= 0) {
+      setLocalError(
+        `Slot ${activeMeta.shortLabel} sudah penuh (maksimal ${maxForSection} foto). Hapus salah satu foto terlebih dahulu.`
       );
       return;
     }
 
-    const filesToUpload = files.slice(0, remaining);
-    if (files.length > filesToUpload.length) {
-      setErrorMessage(
-        `Hanya ${filesToUpload.length} foto pertama yang diunggah karena batas maksimal ${sectionMeta.maxCount} foto.`
-      );
-    }
-
-    setIsUploading(true);
+    const filesToUpload = files.slice(0, available);
+    const skippedCount = files.length - filesToUpload.length;
     const uploadedEntries: ProposalReportAlbumPhoto[] = [];
+    const failedNames: string[] = [];
+
     try {
       for (let i = 0; i < filesToUpload.length; i += 1) {
-        setUploadProgressText(
-          `Mengunggah foto ${i + 1} dari ${filesToUpload.length}...`
+        const file = filesToUpload[i];
+        setUploadingLabel(
+          `Mengunggah foto ${i + 1} dari ${filesToUpload.length} ke Google Drive...`
         );
-        const uploadedDoc = await uploadImageDocumentToDrive(filesToUpload[i]);
-        uploadedEntries.push({
-          id: `album-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 7)}`,
-          file: uploadedDoc,
-          caption: '',
-          addedAt: new Date().toISOString(),
-        });
+        try {
+          const uploadedDoc = await uploadImageDocumentToDrive(file);
+          uploadedEntries.push({
+            id: `intermezzo-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 7)}`,
+            file: uploadedDoc,
+            caption: '',
+            addedAt: new Date().toISOString(),
+          });
+        } catch (err) {
+          failedNames.push(
+            `${file.name} (${err instanceof Error ? err.message : 'gagal unggah'})`
+          );
+        }
       }
-      onChange({
-        ...norm,
-        [activeSection]: [...currentList, ...uploadedEntries],
-      });
-    } catch (err) {
+
       if (uploadedEntries.length > 0) {
-        onChange({
-          ...norm,
-          [activeSection]: [...currentList, ...uploadedEntries],
-        });
+        commitSection(activeTab, [...currentPhotos, ...uploadedEntries]);
       }
-      setErrorMessage(
-        err instanceof Error ? err.message : 'Gagal mengunggah foto ke Google Drive.'
-      );
+
+      if (failedNames.length > 0) {
+        setLocalError(`Sebagian foto gagal diunggah: ${failedNames.join('; ')}`);
+      } else if (skippedCount > 0) {
+        setLocalError(
+          `${uploadedEntries.length} foto berhasil diunggah. ${skippedCount} foto dilewati karena batas maksimal ${maxForSection} foto pada kategori ini.`
+        );
+      }
     } finally {
-      setIsUploading(false);
-      setUploadProgressText(null);
+      setUploadingLabel(null);
     }
   };
 
-  const handleRemovePhoto = async (photo: ProposalReportAlbumPhoto) => {
-    if (effectiveDisabled || deletingPhotoId) return;
-    setErrorMessage(null);
+  const handleFileInputChange = (e: ChangeEvent<HTMLInputElement>) => {
+    void handleUploadFiles(e.target.files);
+    e.target.value = '';
+  };
+
+  const handleDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDragging(false);
+    if (effectiveDisabled || isBusy) return;
+    void handleUploadFiles(e.dataTransfer.files);
+  };
+
+  const handleMovePhoto = (index: number, direction: -1 | 1) => {
+    if (effectiveDisabled || isBusy) return;
+    const targetIndex = index + direction;
+    if (targetIndex < 0 || targetIndex >= currentPhotos.length) return;
+    const next = [...currentPhotos];
+    const [moved] = next.splice(index, 1);
+    next.splice(targetIndex, 0, moved);
+    commitSection(activeTab, next);
+  };
+
+  const handleCaptionChange = (photoId: string, caption: string) => {
+    if (effectiveDisabled) return;
+    const next = currentPhotos.map((p) => (p.id === photoId ? { ...p, caption } : p));
+    commitSection(activeTab, next);
+  };
+
+  const handleDeletePhoto = async (photo: ProposalReportAlbumPhoto) => {
+    if (effectiveDisabled || isBusy) return;
+    setLocalError(null);
     setDeletingPhotoId(photo.id);
     try {
-      await removeDocumentFromDrive(photo.file).catch(() => undefined);
-      const nextList = currentList.filter((item) => item.id !== photo.id);
-      onChange({
-        ...norm,
-        [activeSection]: nextList,
-      });
-    } catch (err) {
-      setErrorMessage(
-        err instanceof Error ? err.message : 'Gagal menghapus foto dari Google Drive.'
-      );
+      try {
+        await removeDocumentFromDrive(photo.file);
+      } catch {
+        // Tetap keluarkan dari album walaupun file di Drive sudah tidak ditemukan
+      }
+      const next = currentPhotos.filter((p) => p.id !== photo.id);
+      commitSection(activeTab, next);
+      setConfirmDeleteId(null);
     } finally {
       setDeletingPhotoId(null);
     }
   };
 
-  const handleMovePhoto = (index: number, direction: -1 | 1) => {
-    if (effectiveDisabled) return;
-    const targetIdx = index + direction;
-    if (targetIdx < 0 || targetIdx >= currentList.length) return;
-    const nextList = [...currentList];
-    const [moved] = nextList.splice(index, 1);
-    nextList.splice(targetIdx, 0, moved);
-    onChange({
-      ...norm,
-      [activeSection]: nextList,
-    });
-  };
+  const reportSections = ALBUM_SECTIONS.filter((s) => s.isReportSection);
+  const archiveSections = ALBUM_SECTIONS.filter((s) => !s.isReportSection);
 
-  const handleCaptionChange = (photoId: string, caption: string) => {
-    if (effectiveDisabled) return;
-    const nextList = currentList.map((item) =>
-      item.id === photoId ? { ...item, caption } : item
-    );
-    onChange({
-      ...norm,
-      [activeSection]: nextList,
-    });
-  };
+  const reportPhotoCount =
+    normalizedAlbum.page1Photos.length +
+    normalizedAlbum.page2Photos.length +
+    normalizedAlbum.closingPhotos.length;
+  const archivePhotoCount =
+    (normalizedAlbum.resesPhotos?.length || 0) + (normalizedAlbum.otherPhotos?.length || 0);
 
   return (
     <div className="space-y-3.5">
-      {/* Section Tabs */}
-      <div className="flex flex-wrap gap-1.5">
-        {ALBUM_SECTIONS.map((sec) => {
-          const list = (norm[sec.key] || []) as ProposalReportAlbumPhoto[];
-          const isActive = activeSection === sec.key;
-          const countLabel =
-            typeof sec.maxCount === 'number'
-              ? `${list.length}/${sec.maxCount}`
-              : `${list.length}`;
-          return (
-            <button
-              key={sec.key}
-              type="button"
-              onClick={() => {
-                setActiveSection(sec.key);
-                setErrorMessage(null);
-              }}
-              className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors ${
-                isActive
-                  ? 'border-teal-700 bg-teal-700 text-white'
-                  : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
-              }`}
-            >
-              <span>{sec.shortLabel}</span>
-              <span
-                className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
+      {/* Row 1: Foto Masuk Laporan F4 (Simbolis, Barang, Penutup) */}
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between text-[11px]">
+          <span className="font-semibold text-slate-600">Masuk Laporan F4</span>
+          <span className="font-mono text-slate-400 tabular-nums">{reportPhotoCount} foto</span>
+        </div>
+        <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1">
+          {reportSections.map((sec) => {
+            const count = (normalizedAlbum[sec.key] || []).length;
+            const isActive = activeTab === sec.key;
+            return (
+              <button
+                key={sec.key}
+                type="button"
+                onClick={() => {
+                  setActiveTab(sec.key);
+                  setConfirmDeleteId(null);
+                  setLocalError(null);
+                }}
+                className={`min-h-[38px] rounded-lg px-2 py-1.5 text-center text-xs font-semibold transition-colors whitespace-nowrap ${
                   isActive
-                    ? 'bg-white/20 text-white'
-                    : list.length > 0
-                      ? 'bg-teal-100 text-teal-800'
-                      : 'bg-slate-200/80 text-slate-500'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                {countLabel}
-              </span>
-            </button>
-          );
-        })}
+                <span className="truncate">{sec.shortLabel}</span>
+                <span
+                  className={`ml-1.5 font-mono text-[11px] tabular-nums ${
+                    isActive ? 'text-teal-700' : 'text-slate-400'
+                  }`}
+                >
+                  {count}/{sec.maxPhotos}
+                </span>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
-      {/* Section Header & Upload Button */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5">
+      {/* Row 2: Arsip Terpisah — Foto Reses & Foto Lainnya (Tidak masuk Laporan F4) */}
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between text-[11px]">
+          <span className="font-semibold text-slate-500">
+            Arsip Terpisah <span className="font-normal text-slate-400">(Tidak masuk Laporan F4)</span>
+          </span>
+          <span className="font-mono text-slate-400 tabular-nums">{archivePhotoCount} foto</span>
+        </div>
+        <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1">
+          {archiveSections.map((sec) => {
+            const count = (normalizedAlbum[sec.key] || []).length;
+            const isActive = activeTab === sec.key;
+            return (
+              <button
+                key={sec.key}
+                type="button"
+                onClick={() => {
+                  setActiveTab(sec.key);
+                  setConfirmDeleteId(null);
+                  setLocalError(null);
+                }}
+                className={`min-h-[38px] rounded-lg px-2.5 py-1.5 text-center text-xs font-semibold transition-colors whitespace-nowrap ${
+                  isActive
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <span className="truncate">{sec.shortLabel}</span>
+                <span
+                  className={`ml-1.5 font-mono text-[11px] tabular-nums ${
+                    isActive ? 'text-teal-700' : 'text-slate-400'
+                  }`}
+                >
+                  {count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Active Section Description & Totals */}
+      <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
-          <p className="text-xs font-bold text-slate-900">{sectionMeta.title}</p>
-          <p className="mt-0.5 text-[11px] text-slate-500">{sectionMeta.description}</p>
+          <p className="text-xs font-semibold text-slate-900">{activeMeta.title}</p>
+          <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">
+            {activeMeta.description}
+          </p>
         </div>
-        <div className="shrink-0">
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="image/*"
-            multiple
-            onChange={(e) => void handleUploadFiles(e)}
-            className="hidden"
-          />
-          <button
-            type="button"
-            disabled={effectiveDisabled || isUploading || isAtLimit}
-            onClick={() => fileInputRef.current?.click()}
-            title={
-              isOffline
-                ? 'Mode Offline (Upload dinonaktifkan)'
-                : disabled
-                  ? 'Proposal Terkunci / Hanya Baca'
-                  : isAtLimit
-                    ? `Maksimal ${sectionMeta.maxCount} foto`
-                    : `Tambah foto ${sectionMeta.shortLabel}`
-            }
-            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-teal-700 px-3 text-xs font-semibold text-white transition-colors hover:bg-teal-800 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600"
-          >
-            {isUploading ? (
-              <>
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                <span>{uploadProgressText || 'Mengunggah...'}</span>
-              </>
-            ) : (
-              <>
-                <ImagePlus className="h-3.5 w-3.5" />
-                <span>Tambah Foto</span>
-              </>
-            )}
-          </button>
+        <div className="text-right text-[11px] text-slate-500 tabular-nums shrink-0">
+          Terisi:{' '}
+          <span className="font-semibold text-slate-800">
+            {currentPhotos.length}/{maxForSection}
+          </span>
         </div>
       </div>
 
-      {errorMessage && (
-        <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-900">
-          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600" />
-          <p className="font-medium leading-snug">{errorMessage}</p>
+      {/* Upload Dropzone & Actions */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        onChange={handleFileInputChange}
+        className="hidden"
+      />
+      <input
+        ref={cameraInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        onChange={handleFileInputChange}
+        className="hidden"
+      />
+
+      {remainingSlots > 0 && !effectiveDisabled && (
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            if (!isDragging) setIsDragging(true);
+          }}
+          onDragLeave={() => setIsDragging(false)}
+          onDrop={handleDrop}
+          className={`flex flex-col items-center justify-between gap-3 rounded-xl border border-dashed px-3.5 py-3 transition-colors sm:flex-row ${
+            isDragging
+              ? 'border-teal-600 bg-teal-50/60'
+              : 'border-slate-300 bg-slate-50/70 hover:border-slate-400'
+          }`}
+        >
+          <div className="flex items-center gap-2.5 text-left">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-white text-teal-700 border border-slate-200">
+              {uploadingLabel ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <ImagePlus className="h-4 w-4" />
+              )}
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-slate-800">
+                {uploadingLabel ||
+                  `Sisa ${remainingSlots} slot foto untuk ${activeMeta.shortLabel}`}
+              </p>
+              <p className="text-[11px] text-slate-500">
+                Pilih 1–{remainingSlots} foto sekaligus atau seret gambar ke area ini (JPG / PNG / WebP).
+              </p>
+            </div>
+          </div>
+
+          <div className="flex w-full shrink-0 items-center gap-2 sm:w-auto">
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-teal-700 px-3.5 text-xs font-semibold text-white transition-colors hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap sm:flex-none"
+            >
+              <Upload className="h-3.5 w-3.5 shrink-0" />
+              <span>Pilih Foto</span>
+            </button>
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => cameraInputRef.current?.click()}
+              className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
+              title="Ambil foto langsung dari kamera"
+            >
+              <Camera className="h-3.5 w-3.5 shrink-0" />
+              <span className="sr-only sm:not-sr-only">Kamera</span>
+            </button>
+          </div>
         </div>
       )}
 
-      {/* Photo Grid */}
-      {currentList.length === 0 ? (
-        <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50/50 px-4 py-8 text-center">
-          <ImagePlus className="h-7 w-7 text-slate-300" />
-          <p className="mt-2 text-xs font-semibold text-slate-700">
-            Belum ada foto pada kategori {sectionMeta.shortLabel}
+      {localError && (
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs text-rose-800"
+        >
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+          <span>{localError}</span>
+        </div>
+      )}
+
+      {/* Photo Grid (2 columns matching 2x2 report layout) */}
+      {currentPhotos.length === 0 ? (
+        <div className="rounded-xl border border-slate-200 bg-slate-50/50 px-4 py-6 text-center">
+          <p className="text-xs font-semibold text-slate-700">
+            Belum ada foto pada {activeMeta.title}
           </p>
-          <p className="mt-0.5 text-[11px] text-slate-500">
-            {effectiveDisabled
-              ? 'Foto pada kategori ini masih kosong.'
-              : 'Klik tombol "Tambah Foto" di atas untuk mengunggah dokumentasi.'}
+          <p className="mt-1 text-[11px] text-slate-500">
+            {!activeMeta.isReportSection
+              ? 'Foto pada bagian ini tersimpan rapi sebagai arsip proposal di Google Drive dan tidak dicetak ke Laporan F4.'
+              : activeTab === 'closingPhotos'
+                ? 'Bagian ini bersifat opsional. Tambahkan foto bersama / BAST jika ingin melengkapi akhir laporan.'
+                : 'Unggah hingga 4 foto agar halaman intermezzo ini tampil otomatis saat mencetak laporan.'}
           </p>
         </div>
       ) : (
-        <div
-          className={`grid gap-3 ${
-            compact
-              ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4'
-              : 'grid-cols-1 sm:grid-cols-2'
-          }`}
-        >
-          {currentList.map((photo, idx) => {
-            const hasMedia = hasRenderableMedia(photo.file);
+        <div className={`grid gap-3 ${compact ? 'grid-cols-2' : 'grid-cols-1 sm:grid-cols-2'}`}>
+          {currentPhotos.map((photo, index) => {
             const isDeleting = deletingPhotoId === photo.id;
+            const isConfirming = confirmDeleteId === photo.id;
             return (
               <div
                 key={photo.id}
-                className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xs"
+                className="overflow-hidden rounded-xl border border-slate-200 bg-white"
               >
-                <div className="relative aspect-[4/3] w-full overflow-hidden bg-slate-100">
-                  {hasMedia ? (
-                    <button
-                      type="button"
-                      onClick={() => openPreview(photo, idx)}
-                      className="group relative block h-full w-full text-left"
-                    >
-                      <DriveImage
-                        doc={photo.file}
-                        alt={photo.caption || `${sectionMeta.shortLabel} ${idx + 1}`}
-                        fallbackWidth={600}
-                        className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
-                      />
-                      <span className="absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-lg bg-slate-900/75 px-2 py-1 text-[10px] font-semibold text-white opacity-90 backdrop-blur-xs">
-                        <Eye className="h-3 w-3" />
-                        <span>Lihat</span>
-                      </span>
-                    </button>
-                  ) : (
-                    <div className="flex h-full w-full items-center justify-center text-xs text-slate-400">
-                      Gambar tidak tersedia
-                    </div>
-                  )}
+                <div className="relative aspect-[4/3] bg-slate-100">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onPreviewDocument(
+                        photo.file,
+                        `${activeMeta.title} — Foto ${index + 1}`
+                      )
+                    }
+                    className="block h-full w-full text-left focus-visible:outline-2 focus-visible:outline-teal-700"
+                    aria-label={`Pratinjau foto ${index + 1}`}
+                  >
+                    <DriveImage
+                      doc={photo.file}
+                      alt={photo.caption || `${activeMeta.title} ${index + 1}`}
+                      className="h-full w-full object-cover"
+                    />
+                  </button>
 
-                  <span className="absolute top-2 left-2 rounded-md bg-slate-900/75 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white backdrop-blur-xs">
-                    #{idx + 1}
-                  </span>
-
-                  {isDeleting && (
-                    <div className="absolute inset-0 flex items-center justify-center bg-slate-950/60 text-xs font-semibold text-white">
-                      <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
-                      Menghapus...
-                    </div>
-                  )}
-                </div>
-
-                <div className="space-y-2 p-2.5">
-                  <input
-                    type="text"
-                    value={photo.caption || ''}
-                    disabled={effectiveDisabled}
-                    onChange={(e) => handleCaptionChange(photo.id, e.target.value)}
-                    placeholder="Keterangan foto (opsional)..."
-                    className="min-h-[34px] w-full rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 text-[11px] text-slate-800 placeholder:text-slate-400 focus:border-teal-700 focus:bg-white focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
-                  />
-
-                  <div className="flex items-center justify-between gap-1.5">
-                    <div className="flex items-center gap-1">
+                  {/* Top overlay bar with slot index and actions */}
+                  <div className="pointer-events-none absolute inset-x-0 top-0 flex items-center justify-between bg-gradient-to-b from-slate-950/70 via-slate-950/30 to-transparent px-2.5 py-2">
+                    <span className="font-mono text-[11px] font-semibold text-white tabular-nums">
+                      Foto {String(index + 1).padStart(2, '0')}
+                    </span>
+                    <div className="pointer-events-auto flex items-center gap-1">
                       <button
                         type="button"
-                        disabled={effectiveDisabled || idx === 0}
-                        onClick={() => handleMovePhoto(idx, -1)}
-                        aria-label="Geser ke kiri"
-                        title="Geser ke kiri"
-                        className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                        onClick={() =>
+                          onPreviewDocument(
+                            photo.file,
+                            `${activeMeta.title} — Foto ${index + 1}`
+                          )
+                        }
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-white/90 text-slate-700 transition-colors hover:bg-white"
+                        title="Lihat ukuran penuh"
                       >
-                        <ChevronLeft className="h-3.5 w-3.5" />
+                        <Eye className="h-3.5 w-3.5" />
                       </button>
-                      <button
-                        type="button"
-                        disabled={effectiveDisabled || idx === currentList.length - 1}
-                        onClick={() => handleMovePhoto(idx, 1)}
-                        aria-label="Geser ke kanan"
-                        title="Geser ke kanan"
-                        className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
-                      >
-                        <ChevronRight className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-
-                    <div className="flex items-center gap-1">
-                      {hasMedia && (
-                        <button
-                          type="button"
-                          onClick={() => openPreview(photo, idx)}
-                          className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
-                        >
-                          <Eye className="h-3 w-3" />
-                          <span>Buka</span>
-                        </button>
-                      )}
                       {!effectiveDisabled && (
-                        <button
-                          type="button"
-                          disabled={Boolean(deletingPhotoId)}
-                          onClick={() => void handleRemovePhoto(photo)}
-                          aria-label="Hapus foto"
-                          title="Hapus foto"
-                          className="inline-flex h-7 items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                          <span>Hapus</span>
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            disabled={index === 0 || isBusy}
+                            onClick={() => handleMovePhoto(index, -1)}
+                            className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-white/90 text-slate-700 transition-colors hover:bg-white disabled:cursor-not-allowed disabled:opacity-40"
+                            title="Geser ke kiri"
+                          >
+                            <ArrowLeft className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={index === currentPhotos.length - 1 || isBusy}
+                            onClick={() => handleMovePhoto(index, 1)}
+                            className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-white/90 text-slate-700 transition-colors hover:bg-white disabled:cursor-not-allowed disabled:opacity-40"
+                            title="Geser ke kanan"
+                          >
+                            <ArrowRight className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() =>
+                              setConfirmDeleteId(isConfirming ? null : photo.id)
+                            }
+                            className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-white/90 text-rose-600 transition-colors hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-40"
+                            title="Hapus foto"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </>
                       )}
                     </div>
                   </div>
                 </div>
+
+                {/* Inline delete confirmation */}
+                {isConfirming && !effectiveDisabled ? (
+                  <div className="flex items-center justify-between gap-2 border-t border-rose-200 bg-rose-50 px-2.5 py-2">
+                    <span className="text-[11px] font-medium text-rose-800">
+                      Hapus foto ini?
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={isDeleting}
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50"
+                      >
+                        Batal
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isDeleting}
+                        onClick={() => void handleDeletePhoto(photo)}
+                        className="inline-flex items-center gap-1 rounded-md bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-rose-700 disabled:opacity-60"
+                      >
+                        {isDeleting ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <span>Hapus</span>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="border-t border-slate-100 px-2.5 py-2">
+                    <input
+                      type="text"
+                      disabled={effectiveDisabled}
+                      value={photo.caption || ''}
+                      onChange={(e) => handleCaptionChange(photo.id, e.target.value)}
+                      placeholder={activeMeta.placeholderCaption}
+                      className="w-full rounded-lg border border-slate-200 bg-slate-50/60 px-2.5 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-teal-700 focus:bg-white focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+                    />
+                  </div>
+                )}
               </div>
             );
           })}
         </div>
-      )}
-
-      {localPreview && (
-        <DocumentLightbox
-          documentFile={localPreview.file}
-          title={localPreview.title}
-          onClose={() => setLocalPreview(null)}
-        />
       )}
     </div>
   );
