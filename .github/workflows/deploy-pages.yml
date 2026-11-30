@@ -61,11 +61,20 @@ jobs:
                 const m = raw.match(/APP_VERSION\s*=\s*"([^"]+)"/);
                 if (m) current = m[1];
               } catch {}
+              const isNewerSemver = (cand, base) => {
+                const pa = cand.split(".").map((n) => parseInt(n, 10) || 0);
+                const pb = base.split(".").map((n) => parseInt(n, 10) || 0);
+                for (let i = 0; i < Math.max(pa.length, pb.length, 3); i++) {
+                  const diff = (pa[i] || 0) - (pb[i] || 0);
+                  if (diff !== 0) return diff > 0;
+                }
+                return false;
+              };
               let resolved = current;
               try {
                 const rel = await fetchJson(`https://api.github.com/repos/${repo}/releases/latest`);
                 const tag = String(rel?.tag_name || "").replace(/^v/i, "").trim();
-                if (/^\d+\.\d+\.\d+$/.test(tag)) {
+                if (/^\d+\.\d+\.\d+$/.test(tag) && isNewerSemver(tag, current)) {
                   resolved = tag;
                 }
               } catch (err) {

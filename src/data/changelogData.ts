@@ -8,10 +8,22 @@ export interface ChangelogRelease {
 
 export const APP_CHANGELOG: ChangelogRelease[] = [
   {
+    version: '2.1.0',
+    title: 'Galeri Foto Lengkap, Cut & Stack PDF, Optimasi Performa & Sinkronisasi Versi',
+    releasedAt: '30 Nov 2026',
+    badge: 'Versi Terbaru',
+    highlights: [
+      'Pemulihan Penuh Galeri Foto & Album Proposal: Halaman Galeri Foto Pembagian (filter proposal, 6 kategori foto, audit lightbox, tukar foto, ekspor LPJ PDF & ZIP) serta editor Album Foto Proposal di detail/edit proposal aktif kembali.',
+      'Susun Tumpuk (Cut & Stack) Kupon & Nomor DINSOS: Urutan cetak PDF otomatis tersusun per tumpukan sehingga cukup potong tanpa menyortir ulang satu per satu.',
+      'Perbaikan Pusat Download & Filter Pengelola: Perbaikan logika checklist cetak pengelola/kelurahan, penomoran Cat Nomor Barang termasuk slot kosong, serta opsi DTSEN Desil 1 - 5.',
+      'Optimasi Ukuran Bundle & Performa Web: Pemecahan modul ekspor PDF/Excel/QR (lazy loading) dan pembersihan aset agar pemuatan halaman jauh lebih ringan.',
+      'Penyelarasan Versi Web & Android APK: Menyelaraskan jalur rilis v2.1.x dan versionCode Android agar pembaruan APK otomatis terdeteksi di ponsel.',
+    ],
+  },
+  {
     version: '2.0.1',
     title: 'Remake Pusat Download, Ekspor KPM Pengelola & Booking Tahun Berikutnya',
     releasedAt: '25 Nov 2026',
-    badge: 'Versi Terbaru',
     highlights: [
       'Remake Total Pusat Download & Sub-Halaman: Tata letak baru berbasis kategori yang lega, bersih, dan fokus per format cetak (Data KPM, KPM per Pengelola, Database/Arsip, Kupon, BAST, SPTJM, Nomor DINSOS, Cat Nomor, Absensi) dengan panel ringkasan cetak yang rapi.',
       'Unduh KPM per Pengelola (PDF F4 & Excel): Tersedia langsung di setiap baris & halaman detail Pengelola Lapangan maupun di Pusat Download dengan filter status KPM, tahun, dan pemisahan per proposal.',

@@ -1752,7 +1752,7 @@ export function MenuHubView({
                         <p className="mt-0.5 truncate text-xs text-slate-500">
                           {hasAppUpdate
                             ? `Tersedia versi v${availableUpdateVersion || 'terbaru'} · Ketuk untuk perbarui`
-                            : `Versi terpasang v${APP_VERSION} · Unduh rilis terbaru`}
+                            : `Versi terpasang v${effectiveVersion} · Unduh rilis terbaru`}
                         </p>
                       </div>
                       <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" />

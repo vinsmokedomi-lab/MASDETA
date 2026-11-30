@@ -65,9 +65,10 @@ jobs:
                 patchBase = Number(cfg.patchBaseRunNumber);
               }
             } catch {}
-            const patch = buildNum > patchBase ? (buildNum - patchBase) : buildNum;
+            const patch = buildNum >= patchBase ? (buildNum - patchBase) : buildNum;
             const versionName = `${majorMinor}.${patch}`;
-            const versionCode = 100 + buildNum;
+            const mmParts = majorMinor.split(".").map((n) => parseInt(n, 10) || 0);
+            const versionCode = ((mmParts[0] || 2) * 10000) + ((mmParts[1] || 0) * 100) + patch;
             console.log(`VERSION_NAME=${versionName}`);
             console.log(`VERSION_CODE=${versionCode}`);
           ')"
