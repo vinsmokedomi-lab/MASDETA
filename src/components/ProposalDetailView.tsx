@@ -12,6 +12,7 @@ import {
   ChevronDown,
   ChevronRight,
   ClipboardCheck,
+  Clock,
   Database,
   Download,
   FileCheck2,
@@ -37,6 +38,7 @@ import {
   Users,
   Wrench,
   X,
+  XCircle,
 } from 'lucide-react';
 import { INITIAL_WILAYAH_LIST } from '../data/kpmOptions';
 import {
@@ -54,6 +56,7 @@ import {
   ProposalChangeLogEntry,
   ProposalChecklist,
   ProposalDocuments,
+  ProposalExecutionStatus,
   ProposalKpmHistoryEntry,
   ProposalRecord,
   ProposalReportMetaEntry,
@@ -98,7 +101,7 @@ import {
   normalizePejabatNipNumber,
   resolveBastScheduleForProposal,
   resolveEffectiveBastConfig,
-  resolvePembagianExecutionStatusForProposal,
+  resolveEffectiveProposalExecutionStatus,
   resolveScheduleForProposal,
   resolveScheduleForProposalInBook,
   shouldAutoIncludeKelurahanColumn,
@@ -398,17 +401,19 @@ export function ProposalDetailView({
     () => resolveScheduleForProposal(proposal.namaProposal, proposal.tahun, schedules),
     [proposal.namaProposal, proposal.tahun, schedules]
   );
-  const pembagianStatus = useMemo(
+  const effectiveExecution = useMemo(
     () =>
-      resolvePembagianExecutionStatusForProposal(
-        proposal.namaProposal,
-        proposal.tahun,
+      resolveEffectiveProposalExecutionStatus({
+        proposalName: proposal.namaProposal,
+        tahun: proposal.tahun,
+        reportMeta,
         schedules,
         scheduleBooks,
-        scheduleBookMap
-      ),
-    [proposal.namaProposal, proposal.tahun, schedules, scheduleBooks, scheduleBookMap]
+        scheduleBookMap,
+      }),
+    [proposal.namaProposal, proposal.tahun, reportMeta, schedules, scheduleBooks, scheduleBookMap]
   );
+  const isExecutionTerlaksana = effectiveExecution.status === 'terlaksana';
   const proposalBastLocationLabel = useMemo(
     () =>
       formatBastProposalLocation(
@@ -1220,7 +1225,11 @@ export function ProposalDetailView({
   );
 
   const canEditItemQuotas = Boolean(
-    onSaveProposalReportMeta && canUpdate && proposal.status !== 'locked' && !isOffline
+    onSaveProposalReportMeta &&
+      canUpdate &&
+      proposal.status !== 'locked' &&
+      !isOffline &&
+      !isExecutionTerlaksana
   );
 
   const openItemQuotaModal = () => {
@@ -2214,13 +2223,35 @@ export function ProposalDetailView({
               </p>
 
               <div className="flex shrink-0 items-center gap-1.5">
-                {pembagianStatus?.isExecuted && (
+                {effectiveExecution.status === 'terlaksana' && (
                   <div
                     className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-emerald-600 px-2 py-1 text-[11px] font-semibold text-white"
-                    title={`Sudah Terlaksana · Jadwal Pembagian: ${pembagianStatus.formattedDate}`}
+                    title={
+                      effectiveExecution.pembagianStatus?.formattedDate
+                        ? `Terlaksana · Jadwal Pembagian: ${effectiveExecution.pembagianStatus.formattedDate}`
+                        : 'Terlaksana (Kuota Item Dilindungi)'
+                    }
                   >
                     <CheckCircle2 className="h-3 w-3 shrink-0" />
-                    <span>Sudah Terlaksana</span>
+                    <span>Terlaksana</span>
+                  </div>
+                )}
+                {effectiveExecution.status === 'pending' && (
+                  <div
+                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-amber-500 px-2 py-1 text-[11px] font-semibold text-white"
+                    title="Status Pelaksanaan: Pending"
+                  >
+                    <Clock className="h-3 w-3 shrink-0" />
+                    <span>Pending</span>
+                  </div>
+                )}
+                {effectiveExecution.status === 'batal' && (
+                  <div
+                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-rose-600 px-2 py-1 text-[11px] font-semibold text-white"
+                    title="Status Pelaksanaan: Batal"
+                  >
+                    <XCircle className="h-3 w-3 shrink-0" />
+                    <span>Batal</span>
                   </div>
                 )}
 
@@ -2319,6 +2350,74 @@ export function ProposalDetailView({
                 {item.label}
               </span>
             ))}
+          </div>
+
+          {/* Status Pelaksanaan Proposal: Terlaksana / Pending / Batal */}
+          <div className="mt-3.5 border-t border-slate-100 pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                Status Pelaksanaan
+              </span>
+              {isExecutionTerlaksana && (
+                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700">
+                  <Lock className="h-3 w-3 shrink-0" />
+                  <span>Kuota item dilindungi</span>
+                </span>
+              )}
+            </div>
+            <div className="mt-2 grid grid-cols-3 gap-2">
+              {(
+                [
+                  {
+                    value: 'terlaksana',
+                    label: 'Terlaksana',
+                    icon: CheckCircle2,
+                    activeClass: 'border-emerald-600 bg-emerald-600 text-white shadow-xs',
+                    idleClass:
+                      'border-slate-200 bg-white text-slate-700 hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-800',
+                  },
+                  {
+                    value: 'pending',
+                    label: 'Pending',
+                    icon: Clock,
+                    activeClass: 'border-amber-500 bg-amber-500 text-white shadow-xs',
+                    idleClass:
+                      'border-slate-200 bg-white text-slate-700 hover:border-amber-300 hover:bg-amber-50 hover:text-amber-800',
+                  },
+                  {
+                    value: 'batal',
+                    label: 'Batal',
+                    icon: XCircle,
+                    activeClass: 'border-rose-600 bg-rose-600 text-white shadow-xs',
+                    idleClass:
+                      'border-slate-200 bg-white text-slate-700 hover:border-rose-300 hover:bg-rose-50 hover:text-rose-800',
+                  },
+                ] as const
+              ).map((opt) => {
+                const IconComp = opt.icon;
+                const isActive = effectiveExecution.status === opt.value;
+                const isDisabled = !canUpdate || isOffline || !onSaveProposalReportMeta;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    disabled={isDisabled}
+                    onClick={() => {
+                      if (!onSaveProposalReportMeta || isDisabled) return;
+                      onSaveProposalReportMeta(proposal.id, {
+                        executionStatus: opt.value as ProposalExecutionStatus,
+                      });
+                    }}
+                    className={`inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl border px-2.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                      isActive ? opt.activeClass : opt.idleClass
+                    }`}
+                  >
+                    <IconComp className="h-3.5 w-3.5 shrink-0" />
+                    <span>{opt.label}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {kpmCounts.total === 0 ? (
@@ -2943,7 +3042,7 @@ export function ProposalDetailView({
                 }`}
               />
             </button>
-            {canEditItemQuotas && (
+            {canEditItemQuotas ? (
               <button
                 type="button"
                 onClick={openItemQuotaModal}
@@ -2952,6 +3051,19 @@ export function ProposalDetailView({
                 <SlidersHorizontal className="h-3.5 w-3.5" />
                 <span>Atur Kuota</span>
               </button>
+            ) : (
+              isExecutionTerlaksana &&
+              canUpdate &&
+              proposal.status !== 'locked' &&
+              !isOffline && (
+                <span
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-800"
+                  title="Kuota item dilindungi karena proposal berstatus Terlaksana. Ubah status ke Pending bila perlu penyesuaian."
+                >
+                  <Lock className="h-3 w-3 shrink-0" />
+                  <span>Kuota Terkunci</span>
+                </span>
+              )
             )}
           </div>
           {expandedSections.item && (

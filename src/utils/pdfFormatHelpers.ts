@@ -9,7 +9,9 @@ import {
   ItemBantuan,
   KpmRecord,
   ProposalBastMap,
+  ProposalExecutionStatus,
   ProposalRecord,
+  ProposalReportMetaEntry,
   ProposalSlotMap,
   ProposalTipe,
   ReportTemplateConfig,
@@ -949,6 +951,68 @@ export function resolvePembagianExecutionStatusForProposal(
     isExecuted,
     schedule: matched,
     formattedDate: formatScheduleIndonesianDate(matched.targetDate, matched.targetDay),
+  };
+}
+
+export interface EffectiveProposalExecutionStatus {
+  status: ProposalExecutionStatus | null;
+  source: 'manual' | 'schedule' | 'none';
+  pembagianStatus: ProposalPembagianStatus | null;
+}
+
+export function resolveEffectiveProposalExecutionStatus(params: {
+  proposalName?: string;
+  tahun?: string;
+  reportMeta?: Pick<ProposalReportMetaEntry, 'executionStatus'>;
+  schedules?: ScheduleEventItem[];
+  scheduleBooks?: ScheduleBook[];
+  scheduleBookMap?: Record<string, string>;
+  todayIso?: string;
+}): EffectiveProposalExecutionStatus {
+  const {
+    proposalName,
+    tahun,
+    reportMeta,
+    schedules = [],
+    scheduleBooks,
+    scheduleBookMap = {},
+    todayIso = getTodayLocalIsoDate(),
+  } = params;
+
+  const pembagianStatus = resolvePembagianExecutionStatusForProposal(
+    proposalName,
+    tahun,
+    schedules,
+    scheduleBooks,
+    scheduleBookMap,
+    todayIso
+  );
+
+  const manualStatus = reportMeta?.executionStatus;
+  if (
+    manualStatus === 'terlaksana' ||
+    manualStatus === 'pending' ||
+    manualStatus === 'batal'
+  ) {
+    return {
+      status: manualStatus,
+      source: 'manual',
+      pembagianStatus,
+    };
+  }
+
+  if (pembagianStatus?.isExecuted) {
+    return {
+      status: 'terlaksana',
+      source: 'schedule',
+      pembagianStatus,
+    };
+  }
+
+  return {
+    status: null,
+    source: 'none',
+    pembagianStatus,
   };
 }
 

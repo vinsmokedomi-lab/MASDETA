@@ -13,12 +13,14 @@ import {
   Trash2,
   Unlock,
   X,
+  XCircle,
 } from 'lucide-react';
 import { INITIAL_WILAYAH_LIST, PROPOSAL_TIPE_OPTIONS, TAHUN_OPTIONS } from '../data/kpmOptions';
 import {
   KpmRecord,
   ProposalLockStatus,
   ProposalRecord,
+  ProposalReportMetaMap,
   ProposalTipe,
   ScheduleBook,
   ScheduleEventItem,
@@ -31,8 +33,8 @@ import {
   sortProposalsWithinKecamatan,
 } from '../utils/imageProcessor';
 import {
-  ProposalPembagianStatus,
-  resolvePembagianExecutionStatusForProposal,
+  EffectiveProposalExecutionStatus,
+  resolveEffectiveProposalExecutionStatus,
 } from '../utils/pdfFormatHelpers';
 import { FilterSelect, SegmentedTabs } from './FormControls';
 import { SwipeAction, SwipeableRow } from './SwipeableRow';
@@ -46,6 +48,7 @@ interface ProposalListViewProps {
   schedules?: ScheduleEventItem[];
   scheduleBooks?: ScheduleBook[];
   scheduleBookMap?: Record<string, string>;
+  proposalReportMetaMap?: ProposalReportMetaMap;
   yearOptions?: string[];
   selectedYear: string;
   onChangeYear: (year: string) => void;
@@ -65,6 +68,7 @@ export function ProposalListView({
   schedules = [],
   scheduleBooks,
   scheduleBookMap = {},
+  proposalReportMetaMap = {},
   yearOptions: extraYearOptions,
   selectedYear,
   onChangeYear,
@@ -152,23 +156,23 @@ export function ProposalListView({
     return map;
   }, [yearScopedProposals, records, selectedYear]);
 
-  const pembagianStatusByProposalId = useMemo(() => {
-    const map = new Map<string, ProposalPembagianStatus>();
-    if (!schedules || schedules.length === 0) return map;
+  const executionStatusByProposalId = useMemo(() => {
+    const map = new Map<string, EffectiveProposalExecutionStatus>();
     for (const prop of yearScopedProposals) {
-      const status = resolvePembagianExecutionStatusForProposal(
-        prop.namaProposal,
-        prop.tahun,
+      const effective = resolveEffectiveProposalExecutionStatus({
+        proposalName: prop.namaProposal,
+        tahun: prop.tahun,
+        reportMeta: proposalReportMetaMap[prop.id],
         schedules,
         scheduleBooks,
-        scheduleBookMap
-      );
-      if (status) {
-        map.set(prop.id, status);
+        scheduleBookMap,
+      });
+      if (effective.status) {
+        map.set(prop.id, effective);
       }
     }
     return map;
-  }, [yearScopedProposals, schedules, scheduleBooks, scheduleBookMap]);
+  }, [yearScopedProposals, proposalReportMetaMap, schedules, scheduleBooks, scheduleBookMap]);
 
   const filteredProposals = useMemo(() => {
     const q = debouncedQuery.trim().toLowerCase();
@@ -597,8 +601,7 @@ export function ProposalListView({
                                 penerimaPhotoCount: 0,
                               };
                               const isLocked = prop.status === 'locked';
-                              const pembagianStatus = pembagianStatusByProposalId.get(prop.id);
-                              const isPembagianExecuted = Boolean(pembagianStatus?.isExecuted);
+                              const execStatus = executionStatusByProposalId.get(prop.id);
                               const targetQuota = prop.jumlahKpm ?? 66;
                               const pctQuota =
                                 targetQuota > 0
@@ -626,13 +629,35 @@ export function ProposalListView({
                                       <p className="truncate text-sm font-semibold text-slate-900 group-hover:text-teal-800">
                                         {prop.namaProposal}
                                       </p>
-                                      {isPembagianExecuted && (
+                                      {execStatus?.status === 'terlaksana' && (
                                         <span
                                           className="inline-flex shrink-0 items-center gap-1 rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow-xs"
-                                          title={`Sudah Terlaksana · Jadwal Pembagian: ${pembagianStatus?.formattedDate || ''}`}
+                                          title={
+                                            execStatus.pembagianStatus?.formattedDate
+                                              ? `Terlaksana · Jadwal Pembagian: ${execStatus.pembagianStatus.formattedDate}`
+                                              : 'Terlaksana (Kuota Item Dilindungi)'
+                                          }
                                         >
                                           <CheckCircle2 className="h-2.5 w-2.5" />
-                                          <span>Sudah Terlaksana</span>
+                                          <span>Terlaksana</span>
+                                        </span>
+                                      )}
+                                      {execStatus?.status === 'pending' && (
+                                        <span
+                                          className="inline-flex shrink-0 items-center gap-1 rounded bg-amber-500 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow-xs"
+                                          title="Status Pelaksanaan: Pending"
+                                        >
+                                          <Clock className="h-2.5 w-2.5" />
+                                          <span>Pending</span>
+                                        </span>
+                                      )}
+                                      {execStatus?.status === 'batal' && (
+                                        <span
+                                          className="inline-flex shrink-0 items-center gap-1 rounded bg-rose-600 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow-xs"
+                                          title="Status Pelaksanaan: Batal"
+                                        >
+                                          <XCircle className="h-2.5 w-2.5" />
+                                          <span>Batal</span>
                                         </span>
                                       )}
                                       {isLocked && (
@@ -771,8 +796,7 @@ export function ProposalListView({
                             penerimaPhotoCount: 0,
                           };
                           const isLocked = prop.status === 'locked';
-                          const pembagianStatus = pembagianStatusByProposalId.get(prop.id);
-                          const isPembagianExecuted = Boolean(pembagianStatus?.isExecuted);
+                          const execStatus = executionStatusByProposalId.get(prop.id);
                           const targetQuota = prop.jumlahKpm ?? 66;
                           const pctQuota =
                             targetQuota > 0
@@ -835,13 +859,35 @@ export function ProposalListView({
                                       <p className="truncate text-sm font-semibold text-slate-900">
                                         {prop.namaProposal}
                                       </p>
-                                      {isPembagianExecuted && (
+                                      {execStatus?.status === 'terlaksana' && (
                                         <span
                                           className="inline-flex shrink-0 items-center gap-1 rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow-xs"
-                                          title={`Sudah Terlaksana · Jadwal Pembagian: ${pembagianStatus?.formattedDate || ''}`}
+                                          title={
+                                            execStatus.pembagianStatus?.formattedDate
+                                              ? `Terlaksana · Jadwal Pembagian: ${execStatus.pembagianStatus.formattedDate}`
+                                              : 'Terlaksana (Kuota Item Dilindungi)'
+                                          }
                                         >
                                           <CheckCircle2 className="h-2.5 w-2.5" />
-                                          <span>Sudah Terlaksana</span>
+                                          <span>Terlaksana</span>
+                                        </span>
+                                      )}
+                                      {execStatus?.status === 'pending' && (
+                                        <span
+                                          className="inline-flex shrink-0 items-center gap-1 rounded bg-amber-500 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow-xs"
+                                          title="Status Pelaksanaan: Pending"
+                                        >
+                                          <Clock className="h-2.5 w-2.5" />
+                                          <span>Pending</span>
+                                        </span>
+                                      )}
+                                      {execStatus?.status === 'batal' && (
+                                        <span
+                                          className="inline-flex shrink-0 items-center gap-1 rounded bg-rose-600 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow-xs"
+                                          title="Status Pelaksanaan: Batal"
+                                        >
+                                          <XCircle className="h-2.5 w-2.5" />
+                                          <span>Batal</span>
                                         </span>
                                       )}
                                     </div>

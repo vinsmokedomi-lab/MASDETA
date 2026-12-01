@@ -135,7 +135,10 @@ import {
   resolveBastScheduleBook,
   resolveScheduleBookId,
 } from '../types/kpm';
-import { TroubleshootingReconcileResult } from '../utils/troubleshootingReconciler';
+import {
+  ProposalQuotaDiscrepancyItem,
+  TroubleshootingReconcileResult,
+} from '../utils/troubleshootingReconciler';
 import type { ExcludeApplyResult, ExcludeApplyTarget } from './TroubleshootingExcludePanel';
 import {
   capitalizeWords,
@@ -326,7 +329,14 @@ interface MenuHubViewProps {
     proposalId: string;
     result: TroubleshootingReconcileResult;
     goToProposalDetail: boolean;
+    syncItemQuotas?: boolean;
   }) => Promise<{ ok: boolean; snapshot?: TroubleshootingReconcileSnapshot; error?: string }>;
+  onSyncProposalItemQuotas?: (params: {
+    proposalId: string;
+    bastItemQuotas: Record<string, number>;
+    proposalName: string;
+    discrepancies: ProposalQuotaDiscrepancyItem[];
+  }) => Promise<{ ok: boolean; error?: string }>;
   onApplyExcludeToArsip?: (params: {
     targets: ExcludeApplyTarget[];
     goToProposalId?: string | null;
@@ -456,6 +466,7 @@ export function MenuHubView({
   onBulkPermanentDeleteKpms,
   reconcileSnapshots = {},
   onApplyTroubleshootingReconciliation,
+  onSyncProposalItemQuotas,
   onApplyExcludeToArsip,
   onUndoTroubleshootingSnapshot,
   onOpenProposalDetailFromTroubleshooting,
@@ -7531,9 +7542,14 @@ export function MenuHubView({
           items={items}
           wilayahList={wilayahList}
           proposalSlotMap={proposalSlotMap}
+          schedules={schedules}
+          scheduleBooks={scheduleBooks}
+          scheduleBookMap={scheduleBookMap}
+          proposalReportMetaMap={proposalReportMetaMap}
           reportTemplate={reportTemplate}
           canUpdate={canUpdate}
           onApplyReconciliation={onApplyTroubleshootingReconciliation}
+          onSyncProposalItemQuotas={onSyncProposalItemQuotas}
           onApplyExcludeToArsip={onApplyExcludeToArsip}
           onOpenProposalDetail={onOpenProposalDetailFromTroubleshooting}
           onBack={() => onChangeSection('root')}

@@ -11,6 +11,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Clock,
   Copy,
   Database,
   Download,
@@ -25,6 +26,7 @@ import {
   RotateCcw,
   Search,
   ShieldAlert,
+  SlidersHorizontal,
   Trash2,
   Unlink,
   Upload,
@@ -32,13 +34,17 @@ import {
   Users,
   Wrench,
   X,
+  XCircle,
 } from 'lucide-react';
 import {
   ItemBantuan,
   KpmRecord,
   ProposalRecord,
+  ProposalReportMetaMap,
   ProposalSlotMap,
   ReportTemplateConfig,
+  ScheduleBook,
+  ScheduleEventItem,
   TroubleshootingReconcileSnapshot,
   WilayahKabKota,
 } from '../types/kpm';
@@ -49,6 +55,7 @@ import {
 import {
   BastExtractedRow,
   ProposalExtractedRow,
+  ProposalQuotaDiscrepancyItem,
   ReconciledRowStatus,
   SlotPlacementStrategy,
   TROUBLESHOOTING_ITEM_META,
@@ -56,10 +63,12 @@ import {
   TroubleshootingReconcileResult,
   buildProposalRowsFromDatabase,
   buildWhatsAppReconcileSummary,
+  computeEffectiveProposalItemQuotas,
   getTroubleshootingItemBadgeClass,
   getTroubleshootingItemName,
   reconcileProposalWithBast,
 } from '../utils/troubleshootingReconciler';
+import { resolveEffectiveProposalExecutionStatus } from '../utils/pdfFormatHelpers';
 
 import {
   buildMergedProposalSlots,
@@ -81,17 +90,28 @@ interface TroubleshootingViewProps {
   items: ItemBantuan[];
   wilayahList: WilayahKabKota[];
   proposalSlotMap?: ProposalSlotMap;
+  schedules?: ScheduleEventItem[];
+  scheduleBooks?: ScheduleBook[];
+  scheduleBookMap?: Record<string, string>;
+  proposalReportMetaMap?: ProposalReportMetaMap;
   reportTemplate?: ReportTemplateConfig;
   canUpdate?: boolean;
   onApplyReconciliation?: (params: {
     proposalId: string;
     result: TroubleshootingReconcileResult;
     goToProposalDetail: boolean;
+    syncItemQuotas?: boolean;
   }) => Promise<{
     ok: boolean;
     snapshot?: TroubleshootingReconcileSnapshot;
     error?: string;
   }>;
+  onSyncProposalItemQuotas?: (params: {
+    proposalId: string;
+    bastItemQuotas: Record<string, number>;
+    proposalName: string;
+    discrepancies: ProposalQuotaDiscrepancyItem[];
+  }) => Promise<{ ok: boolean; error?: string }>;
   onApplyExcludeToArsip?: (params: {
     targets: ExcludeApplyTarget[];
     goToProposalId?: string | null;
@@ -235,9 +255,14 @@ export function TroubleshootingView({
   items,
   wilayahList,
   proposalSlotMap = {},
+  schedules = [],
+  scheduleBooks,
+  scheduleBookMap = {},
+  proposalReportMetaMap = {},
   reportTemplate,
   canUpdate = true,
   onApplyReconciliation,
+  onSyncProposalItemQuotas,
   onApplyExcludeToArsip,
   onOpenProposalDetail,
   onBack,
@@ -315,6 +340,9 @@ export function TroubleshootingView({
   const [exportingPdf, setExportingPdf] = useState(false);
   const [exportSuccessNotice, setExportSuccessNotice] = useState<string | null>(null);
   const [isApplyModalOpen, setIsApplyModalOpen] = useState(false);
+  const [syncItemQuotasOnApply, setSyncItemQuotasOnApply] = useState(true);
+  const [isQuotaSyncModalOpen, setIsQuotaSyncModalOpen] = useState(false);
+  const [syncingQuotas, setSyncingQuotas] = useState(false);
   const [applyingMode, setApplyingMode] = useState<'apply_only' | 'apply_and_fill' | null>(null);
   const [applySuccessInfo, setApplySuccessInfo] = useState<{
     proposalId: string;
@@ -455,7 +483,66 @@ export function TroubleshootingView({
     [proposalOptions, selectedProposalId]
   );
 
+  const analyzedProposalRecord = useMemo(() => {
+    if (!analyzedProposalId) return null;
+    return proposals.find((p) => p.id === analyzedProposalId) ?? null;
+  }, [proposals, analyzedProposalId]);
+
+  const selectedProposalExecution = useMemo(() => {
+    if (!selectedProposalOption) return null;
+    const p = selectedProposalOption.proposal;
+    return resolveEffectiveProposalExecutionStatus({
+      proposalName: p.namaProposal,
+      tahun: p.tahun,
+      reportMeta: proposalReportMetaMap[p.id],
+      schedules,
+      scheduleBooks,
+      scheduleBookMap,
+    });
+  }, [selectedProposalOption, proposalReportMetaMap, schedules, scheduleBooks, scheduleBookMap]);
+
+  const analyzedProposalExecution = useMemo(() => {
+    if (!analyzedProposalRecord) return null;
+    return resolveEffectiveProposalExecutionStatus({
+      proposalName: analyzedProposalRecord.namaProposal,
+      tahun: analyzedProposalRecord.tahun,
+      reportMeta: proposalReportMetaMap[analyzedProposalRecord.id],
+      schedules,
+      scheduleBooks,
+      scheduleBookMap,
+    });
+  }, [analyzedProposalRecord, proposalReportMetaMap, schedules, scheduleBooks, scheduleBookMap]);
+
+  const isProposalTerlaksana = analyzedProposalExecution?.status === 'terlaksana';
+
+  const analyzedProposalQuotaInfo = useMemo(() => {
+    if (!rawSource || rawSource.proposalSourceType !== 'database' || !analyzedProposalRecord) {
+      return null;
+    }
+    return computeEffectiveProposalItemQuotas({
+      proposal: analyzedProposalRecord,
+      records,
+      allProposals: proposals,
+      items,
+      wilayahList,
+      proposalSlotMap,
+      reportMeta: proposalReportMetaMap[analyzedProposalRecord.id],
+    });
+  }, [
+    rawSource,
+    analyzedProposalRecord,
+    records,
+    proposals,
+    items,
+    wilayahList,
+    proposalSlotMap,
+    proposalReportMetaMap,
+  ]);
+
   const targetYear = useMemo(() => {
+    if (rawSource?.proposalSourceType === 'database' && analyzedProposalRecord?.tahun) {
+      return analyzedProposalRecord.tahun;
+    }
     if (rawSource?.proposalSourceType === 'database' && selectedProposalOption?.proposal.tahun) {
       return selectedProposalOption.proposal.tahun;
     }
@@ -464,7 +551,7 @@ export function TroubleshootingView({
     const bastMatch = (rawSource?.bastTitle || '').match(/\b(20\d{2})\b/);
     if (bastMatch) return bastMatch[1];
     return selectedProposalOption?.proposal.tahun || '';
-  }, [rawSource, selectedProposalOption]);
+  }, [rawSource, analyzedProposalRecord, selectedProposalOption]);
 
   const result: TroubleshootingReconcileResult | null = useMemo(() => {
     if (!rawSource) return null;
@@ -477,8 +564,10 @@ export function TroubleshootingView({
       catalog: items,
       tahun: targetYear,
       overrides,
+      proposalItemQuotas: analyzedProposalQuotaInfo?.quotas,
+      hasExplicitProposalQuotas: analyzedProposalQuotaInfo?.hasExplicitQuotas,
     });
-  }, [rawSource, items, targetYear, overrides]);
+  }, [rawSource, items, targetYear, overrides, analyzedProposalQuotaInfo]);
 
   const canProcess = useMemo(() => {
     if (processing) return false;
@@ -631,6 +720,7 @@ export function TroubleshootingView({
       setOverQuotaDraftKeys(null);
       setOverQuotaNotice(null);
       setOverQuotaSearch('');
+      setSyncItemQuotasOnApply(true);
     } catch (err) {
       const msg =
         err instanceof Error && err.message
@@ -976,11 +1066,6 @@ export function TroubleshootingView({
     }
   };
 
-  const analyzedProposalRecord = useMemo(() => {
-    if (!analyzedProposalId) return null;
-    return proposals.find((p) => p.id === analyzedProposalId) ?? null;
-  }, [proposals, analyzedProposalId]);
-
   const isDatabaseResultReady = Boolean(
     result &&
       proposalMode === 'database' &&
@@ -996,6 +1081,9 @@ export function TroubleshootingView({
   );
   const isProposalLocked = Boolean(analyzedProposalRecord?.status === 'locked');
   const isMismatchBlocked = Boolean(isDatabaseResultReady && result?.matchMetrics.isMismatch);
+  const hasSyncableQuotaChanges = Boolean(
+    isDatabaseResultReady && !isProposalTerlaksana && (result?.quotaDiscrepancies.length ?? 0) > 0
+  );
 
   // Bandingkan kondisi aktual Proposal di MASDETA saat ini vs hasil rekonsiliasi BAST
   // agar proposal yang sudah 100% sinkron tidak memunculkan Apply palsu & tidak menimpa snapshot Undo.
@@ -1007,6 +1095,7 @@ export function TroubleshootingView({
         actualMovedToDatabaseCount: 0,
         currentEmptySlotsCount: 0,
         targetEmptySlotsCount: 0,
+        quotaDiscrepancyCount: 0,
         hasActualChanges: false,
       };
     }
@@ -1066,8 +1155,12 @@ export function TroubleshootingView({
       currentEmptySig.length !== targetEmptySig.length ||
       currentEmptySig.some((sig, idx) => sig !== targetEmptySig[idx]);
     const actualMovedToDatabaseCount = result.excludedRows.length;
+    const quotaDiscrepancyCount = isProposalTerlaksana ? 0 : result.quotaDiscrepancies.length;
     const hasActualChanges =
-      actualShiftedCount > 0 || actualEmptySlotsChanged || actualMovedToDatabaseCount > 0;
+      actualShiftedCount > 0 ||
+      actualEmptySlotsChanged ||
+      actualMovedToDatabaseCount > 0 ||
+      quotaDiscrepancyCount > 0;
 
     return {
       actualShiftedCount,
@@ -1075,6 +1168,7 @@ export function TroubleshootingView({
       actualMovedToDatabaseCount,
       currentEmptySlotsCount: currentEmptySig.length,
       targetEmptySlotsCount: targetEmptySig.length,
+      quotaDiscrepancyCount,
       hasActualChanges,
     };
   }, [
@@ -1086,6 +1180,7 @@ export function TroubleshootingView({
     proposals,
     items,
     wilayahList,
+    isProposalTerlaksana,
   ]);
 
   const isAlreadySyncedWithProposal = Boolean(
@@ -1107,6 +1202,52 @@ export function TroubleshootingView({
       !applyingMode
   );
 
+  const canSyncItemQuotas = Boolean(
+    onSyncProposalItemQuotas &&
+      isDatabaseResultReady &&
+      !isSelectedProposalDifferent &&
+      !isProposalLocked &&
+      !isMismatchBlocked &&
+      !isProposalTerlaksana &&
+      hasSyncableQuotaChanges &&
+      !isOffline &&
+      canUpdate &&
+      !syncingQuotas
+  );
+
+  const handleConfirmSyncItemQuotas = async () => {
+    if (
+      !onSyncProposalItemQuotas ||
+      !result ||
+      !analyzedProposalRecord ||
+      isProposalTerlaksana ||
+      syncingQuotas
+    ) {
+      return;
+    }
+    setSyncingQuotas(true);
+    setErrorMessage(null);
+    setExportSuccessNotice(null);
+    try {
+      const res = await onSyncProposalItemQuotas({
+        proposalId: analyzedProposalRecord.id,
+        bastItemQuotas: result.recommendedBastItemQuotas,
+        proposalName: analyzedProposalRecord.namaProposal,
+        discrepancies: result.quotaDiscrepancies,
+      });
+      if (!res.ok) {
+        setErrorMessage(res.error || 'Gagal menyesuaikan kuota master item proposal.');
+        return;
+      }
+      setIsQuotaSyncModalOpen(false);
+      setExportSuccessNotice(
+        `Kuota master item Proposal "${analyzedProposalRecord.namaProposal}" berhasil disesuaikan mengikuti BAST Dinas.`
+      );
+    } finally {
+      setSyncingQuotas(false);
+    }
+  };
+
   const handleConfirmApply = async (goToProposalDetail: boolean) => {
     if (!onApplyReconciliation || !result || !analyzedProposalRecord || applyingMode) return;
     setApplyingMode(goToProposalDetail ? 'apply_and_fill' : 'apply_only');
@@ -1117,6 +1258,7 @@ export function TroubleshootingView({
         proposalId: analyzedProposalRecord.id,
         result,
         goToProposalDetail,
+        syncItemQuotas: !isProposalTerlaksana && syncItemQuotasOnApply,
       });
       if (!res.ok) {
         setErrorMessage(res.error || 'Gagal menerapkan hasil rekonsiliasi ke proposal.');
@@ -1577,18 +1719,41 @@ export function TroubleshootingView({
 
                     {selectedProposalOption ? (
                       <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 text-xs">
-                        <span className="font-medium text-slate-600">
-                          Total KPM Diterima:{' '}
-                          <strong
-                            className={`tabular-nums ${
-                              selectedProposalOption.kpmCount > 0
-                                ? 'text-teal-700'
-                                : 'text-rose-600'
-                            }`}
-                          >
-                            {selectedProposalOption.kpmCount} KPM
-                          </strong>
-                        </span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-medium text-slate-600">
+                            Total KPM Diterima:{' '}
+                            <strong
+                              className={`tabular-nums ${
+                                selectedProposalOption.kpmCount > 0
+                                  ? 'text-teal-700'
+                                  : 'text-rose-600'
+                              }`}
+                            >
+                              {selectedProposalOption.kpmCount} KPM
+                            </strong>
+                          </span>
+                          {selectedProposalExecution?.status === 'terlaksana' && (
+                            <span
+                              className="inline-flex items-center gap-1 rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-semibold text-white"
+                              title="Proposal Terlaksana — Kuota item dilindungi dari perubahan"
+                            >
+                              <CheckCircle2 className="h-2.5 w-2.5" />
+                              <span>Terlaksana</span>
+                            </span>
+                          )}
+                          {selectedProposalExecution?.status === 'pending' && (
+                            <span className="inline-flex items-center gap-1 rounded bg-amber-500 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                              <Clock className="h-2.5 w-2.5" />
+                              <span>Pending</span>
+                            </span>
+                          )}
+                          {selectedProposalExecution?.status === 'batal' && (
+                            <span className="inline-flex items-center gap-1 rounded bg-rose-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                              <XCircle className="h-2.5 w-2.5" />
+                              <span>Batal</span>
+                            </span>
+                          )}
+                        </div>
                         {onOpenProposalDetail && (
                           <button
                             type="button"
@@ -1923,10 +2088,102 @@ export function TroubleshootingView({
                       {proposalApplyDiff.actualMovedToDatabaseCount > 0
                         ? ` · ${proposalApplyDiff.actualMovedToDatabaseCount} ke Database`
                         : ''}
+                      {!isProposalTerlaksana && result.quotaDiscrepancies.length > 0
+                        ? ` · ${result.quotaDiscrepancies.length} selisih kuota item`
+                        : ''}
                       .
                     </span>
                   </span>
                 </div>
+              )}
+
+              {/* PROTEKSI PROPOSAL TERLAKSANA / DISCREPANCY KUOTA MASTER ITEM */}
+              {isProposalTerlaksana ? (
+                <div className="flex items-start gap-2.5 rounded-xl border border-emerald-300 bg-emerald-50/90 px-3.5 py-3 text-xs text-emerald-950">
+                  <Lock className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
+                  <div className="space-y-1">
+                    <p className="font-bold text-emerald-950">
+                      Proposal Berstatus Terlaksana — Kuota Master Item Dilindungi
+                    </p>
+                    <p className="text-[11px] leading-relaxed text-emerald-900">
+                      Proposal <strong>{analyzedProposalRecord?.namaProposal}</strong> sudah
+                      terlaksana sehingga kuota master item proposal tidak akan diganggu atau diubah
+                      saat rekonsiliasi maupun Apply.
+                      {result.quotaDiscrepancies.length > 0 && (
+                        <>
+                          {' '}
+                          (Catatan: terdapat {result.quotaDiscrepancies.length} perbedaan angka kuota
+                          terhadap BAST yang hanya ditampilkan sebagai informasi audit.)
+                        </>
+                      )}
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                !isMismatchBlocked &&
+                result.quotaDiscrepancies.length > 0 && (
+                  <div className="rounded-xl border border-amber-300 bg-amber-50/90 px-3.5 py-3 text-xs text-amber-950">
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                      <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                        <div className="min-w-0 flex-1 space-y-1.5">
+                          <p className="font-bold text-amber-950">
+                            Kuota Master Item Proposal Tidak Sesuai dengan BAST Dinas (
+                            {result.quotaDiscrepancies.length} Item Selisih)
+                          </p>
+                          <p className="text-[11px] leading-relaxed text-amber-900">
+                            Kuota item pada Proposal{' '}
+                            <strong>{analyzedProposalRecord?.namaProposal}</strong> berbeda dengan
+                            jumlah unit BAST Dinas. Penyesuaian kuota diperlukan agar perhitungan{' '}
+                            <strong>Kuota Proposal</strong>, <strong>Cat Nomor Barang</strong>, dan{' '}
+                            <strong>Nomor DINSOS</strong> tetap akurat.
+                          </p>
+                          <div className="flex flex-wrap gap-1.5 pt-0.5">
+                            {result.quotaDiscrepancies.map((d) => (
+                              <span
+                                key={`disc-pill-${d.kodeItem}`}
+                                className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-800 tabular-nums"
+                              >
+                                <span className="font-bold text-amber-900">{d.kodeItem}</span>
+                                <span className="text-slate-500">({d.namaItem}):</span>
+                                <span>Proposal {d.kuotaProposal}</span>
+                                <ArrowRight className="h-3 w-3 text-amber-700" />
+                                <span className="font-bold text-teal-800">
+                                  BAST {d.kuotaBast}
+                                </span>
+                                <span
+                                  className={`ml-0.5 rounded px-1 py-0.5 text-[10px] font-bold ${
+                                    d.diff > 0
+                                      ? 'bg-rose-100 text-rose-700'
+                                      : 'bg-sky-100 text-sky-700'
+                                  }`}
+                                >
+                                  {d.diff > 0 ? `+${d.diff}` : d.diff}
+                                </span>
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+
+                      {onSyncProposalItemQuotas && (
+                        <button
+                          type="button"
+                          disabled={!canSyncItemQuotas}
+                          onClick={() => setIsQuotaSyncModalOpen(true)}
+                          className="inline-flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-amber-600 px-3.5 text-xs font-bold text-white transition-colors hover:bg-amber-700 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          <SlidersHorizontal className="h-3.5 w-3.5" />
+                          <span>
+                            {syncingQuotas
+                              ? 'Menyesuaikan...'
+                              : 'Sesuaikan Kuota Proposal ke BAST'}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )
               )}
             </div>
           )}
@@ -2498,11 +2755,14 @@ export function TroubleshootingView({
                   </div>
 
                   <div className="overflow-x-auto">
-                    <table className="w-full min-w-[820px] border-collapse text-left text-xs">
+                    <table className="w-full min-w-[900px] border-collapse text-left text-xs">
                       <thead>
                         <tr className="border-b border-slate-200 bg-slate-900 text-[11px] font-bold uppercase tracking-wider text-white">
                           <th className="w-24 px-3 py-2.5 text-center">Kode Item</th>
                           <th className="px-3 py-2.5">Rincian Paket Barang BAST</th>
+                          {result.proposalSourceType === 'database' && (
+                            <th className="w-32 px-3 py-2.5 text-center">Kuota Proposal</th>
+                          )}
                           <th className="w-28 px-3 py-2.5 text-center">Kuota BAST</th>
                           <th className="w-28 px-3 py-2.5 text-center">Usulan KPM</th>
                           <th className="w-28 px-3 py-2.5 text-center">Terisi (Masuk)</th>
@@ -2511,80 +2771,115 @@ export function TroubleshootingView({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-200">
-                        {result.itemComparisons.map((item) => (
-                          <tr
-                            key={item.kodeItem}
-                            className={
-                              item.hasSequenceAnomaly
-                                ? 'bg-rose-50/45 hover:bg-rose-50/75'
-                                : 'bg-white hover:bg-slate-50/70'
-                            }
-                          >
-                            <td className="px-3 py-2.5 text-center">
-                              <span
-                                className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-bold ${getTroubleshootingItemBadgeClass(
-                                  item.kodeItem
-                                )}`}
-                              >
-                                {item.kodeItem}
-                              </span>
-                            </td>
-                            <td className="px-3 py-2.5 leading-relaxed text-slate-700">
-                              <p>
-                                <span className="font-semibold text-slate-900">
-                                  {item.namaItem}:
-                                </span>{' '}
-                                {item.rincianBarangBast}
-                              </p>
-                              {item.blockRangesText && (
-                                <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                                  {item.hasSequenceAnomaly ? (
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setResultSectionTab('main_table');
-                                        setItemFilter(item.kodeItem);
-                                        setStatusFilter('all');
-                                        setOnlySequenceWarnings(false);
-                                      }}
-                                      className="inline-flex items-center gap-1 rounded border border-rose-300 bg-rose-100/80 px-1.5 py-0.5 text-[10px] font-bold text-rose-800 tabular-nums hover:bg-rose-200/80"
+                        {result.itemComparisons.map((item) => {
+                          const hasQuotaMismatch =
+                            result.proposalSourceType === 'database' &&
+                            item.kodeItem !== 'LAINNYA' &&
+                            item.selisihKuotaProposalVsBast !== 0;
+                          return (
+                            <tr
+                              key={item.kodeItem}
+                              className={
+                                item.hasSequenceAnomaly
+                                  ? 'bg-rose-50/45 hover:bg-rose-50/75'
+                                  : hasQuotaMismatch
+                                    ? 'bg-amber-50/45 hover:bg-amber-50/75'
+                                    : 'bg-white hover:bg-slate-50/70'
+                              }
+                            >
+                              <td className="px-3 py-2.5 text-center">
+                                <span
+                                  className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-bold ${getTroubleshootingItemBadgeClass(
+                                    item.kodeItem
+                                  )}`}
+                                >
+                                  {item.kodeItem}
+                                </span>
+                              </td>
+                              <td className="px-3 py-2.5 leading-relaxed text-slate-700">
+                                <p>
+                                  <span className="font-semibold text-slate-900">
+                                    {item.namaItem}:
+                                  </span>{' '}
+                                  {item.rincianBarangBast}
+                                </p>
+                                {item.blockRangesText && (
+                                  <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                                    {item.hasSequenceAnomaly ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setResultSectionTab('main_table');
+                                          setItemFilter(item.kodeItem);
+                                          setStatusFilter('all');
+                                          setOnlySequenceWarnings(false);
+                                        }}
+                                        className="inline-flex items-center gap-1 rounded border border-rose-300 bg-rose-100/80 px-1.5 py-0.5 text-[10px] font-bold text-rose-800 tabular-nums hover:bg-rose-200/80"
+                                      >
+                                        <AlertTriangle className="h-3 w-3 shrink-0" />
+                                        <span>Urutan BAST Terpisah: {item.blockRangesText}</span>
+                                      </button>
+                                    ) : (
+                                      <span className="text-[10px] font-medium text-slate-500 tabular-nums">
+                                        Urutan BAST: {item.blockRangesText}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                              </td>
+                              {result.proposalSourceType === 'database' && (
+                                <td className="px-3 py-2.5 text-center tabular-nums">
+                                  <div className="inline-flex items-center justify-center gap-1">
+                                    <span
+                                      className={`font-bold ${
+                                        hasQuotaMismatch ? 'text-amber-800' : 'text-slate-800'
+                                      }`}
                                     >
-                                      <AlertTriangle className="h-3 w-3 shrink-0" />
-                                      <span>Urutan BAST Terpisah: {item.blockRangesText}</span>
-                                    </button>
-                                  ) : (
-                                    <span className="text-[10px] font-medium text-slate-500 tabular-nums">
-                                      Urutan BAST: {item.blockRangesText}
+                                      {item.kuotaProposal}
                                     </span>
-                                  )}
-                                </div>
+                                    {hasQuotaMismatch && (
+                                      <span
+                                        className={`rounded px-1 py-0.5 text-[10px] font-bold ${
+                                          item.selisihKuotaProposalVsBast > 0
+                                            ? 'bg-rose-100 text-rose-700'
+                                            : 'bg-sky-100 text-sky-700'
+                                        }`}
+                                        title={`Selisih Kuota Proposal (${item.kuotaProposal}) vs BAST (${item.kuotaBast})`}
+                                      >
+                                        {item.selisihKuotaProposalVsBast > 0
+                                          ? `+${item.selisihKuotaProposalVsBast}`
+                                          : item.selisihKuotaProposalVsBast}
+                                      </span>
+                                    )}
+                                  </div>
+                                </td>
                               )}
-                            </td>
-                            <td className="px-3 py-2.5 text-center font-bold text-slate-900 tabular-nums">
-                              {item.kuotaBast}
-                            </td>
-                            <td className="px-3 py-2.5 text-center font-medium text-slate-700 tabular-nums">
-                              {item.usulanKpm}
-                            </td>
-                            <td className="px-3 py-2.5 text-center font-bold text-teal-700 tabular-nums">
-                              {item.terisi}
-                            </td>
-                            <td
-                              className={`px-3 py-2.5 text-center font-semibold tabular-nums ${
-                                item.barisKosong > 0 ? 'text-amber-700' : 'text-slate-400'
-                              }`}
-                            >
-                              {item.barisKosong}
-                            </td>
-                            <td
-                              className={`px-3 py-2.5 text-center font-semibold tabular-nums ${
-                                item.dikeluarkan > 0 ? 'text-rose-700' : 'text-slate-400'
-                              }`}
-                            >
-                              {item.dikeluarkan}
-                            </td>
-                          </tr>
-                        ))}
+                              <td className="px-3 py-2.5 text-center font-bold text-slate-900 tabular-nums">
+                                {item.kuotaBast}
+                              </td>
+                              <td className="px-3 py-2.5 text-center font-medium text-slate-700 tabular-nums">
+                                {item.usulanKpm}
+                              </td>
+                              <td className="px-3 py-2.5 text-center font-bold text-teal-700 tabular-nums">
+                                {item.terisi}
+                              </td>
+                              <td
+                                className={`px-3 py-2.5 text-center font-semibold tabular-nums ${
+                                  item.barisKosong > 0 ? 'text-amber-700' : 'text-slate-400'
+                                }`}
+                              >
+                                {item.barisKosong}
+                              </td>
+                              <td
+                                className={`px-3 py-2.5 text-center font-semibold tabular-nums ${
+                                  item.dikeluarkan > 0 ? 'text-rose-700' : 'text-slate-400'
+                                }`}
+                              >
+                                {item.dikeluarkan}
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                       <tfoot>
                         <tr className="border-t-2 border-slate-300 bg-slate-100 font-bold text-slate-900 tabular-nums">
@@ -2592,6 +2887,17 @@ export function TroubleshootingView({
                           <td className="px-3 py-2.5">
                             Seluruh Paket Item ({result.itemComparisons.length} Kode)
                           </td>
+                          {result.proposalSourceType === 'database' && (
+                            <td
+                              className={`px-3 py-2.5 text-center ${
+                                result.totals.kuotaProposal !== result.totals.kuotaBast
+                                  ? 'text-amber-800'
+                                  : 'text-slate-900'
+                              }`}
+                            >
+                              {result.totals.kuotaProposal}
+                            </td>
+                          )}
                           <td className="px-3 py-2.5 text-center">{result.totals.kuotaBast}</td>
                           <td className="px-3 py-2.5 text-center">{result.totals.usulanKpm}</td>
                           <td className="px-3 py-2.5 text-center text-teal-700">
@@ -3138,6 +3444,38 @@ export function TroubleshootingView({
               </p>
             </div>
 
+            {isProposalTerlaksana ? (
+              <div className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-[11px] leading-relaxed text-emerald-950">
+                <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-700" />
+                <p>
+                  <strong>Status Terlaksana:</strong> Kuota master item Proposal dilindungi dan{' '}
+                  <strong>tidak akan diubah</strong> saat Apply.
+                </p>
+              </div>
+            ) : (
+              result.quotaDiscrepancies.length > 0 && (
+                <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50/90 px-3 py-2.5 text-[11px] leading-relaxed text-amber-950">
+                  <input
+                    type="checkbox"
+                    checked={syncItemQuotasOnApply}
+                    onChange={(e) => setSyncItemQuotasOnApply(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 shrink-0 rounded border-amber-400 text-teal-700 focus:ring-teal-700"
+                  />
+                  <div className="space-y-1">
+                    <p className="font-bold text-amber-950">
+                      Sesuaikan Kuota Master Item Proposal mengikuti BAST Dinas (
+                      {result.quotaDiscrepancies.length} item selisih)
+                    </p>
+                    <p className="text-amber-900">
+                      {result.quotaDiscrepancies
+                        .map((d) => `${d.kodeItem}: ${d.kuotaProposal} → ${d.kuotaBast}`)
+                        .join(' · ')}
+                    </p>
+                  </div>
+                </label>
+              )
+            )}
+
             {result.sequenceAnomalies.length > 0 && (
               <div className="space-y-1 rounded-xl border border-rose-300 bg-rose-50 px-3 py-2.5 text-[11px] leading-relaxed text-rose-900">
                 <p className="flex items-center gap-1.5 font-bold text-rose-950">
@@ -3562,6 +3900,98 @@ export function TroubleshootingView({
           </div>
         );
       })()}
+
+      {/* MODAL KONFIRMASI PENYESUAIAN KUOTA MASTER ITEM PROPOSAL KE BAST */}
+      {isQuotaSyncModalOpen && result && analyzedProposalRecord && !isProposalTerlaksana && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Konfirmasi Penyesuaian Kuota Master Item Proposal"
+          onClick={() => !syncingQuotas && setIsQuotaSyncModalOpen(false)}
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60 p-0 backdrop-blur-xs sm:items-center sm:p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg space-y-4 rounded-t-3xl border border-slate-200 bg-white p-5 shadow-2xl sm:rounded-3xl"
+          >
+            <div className="mx-auto h-1.5 w-10 rounded-full bg-slate-300 sm:hidden" />
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-amber-700">
+                  Konfirmasi Penyesuaian Kuota Item
+                </p>
+                <h2 className="mt-0.5 text-base font-bold text-slate-900">
+                  Sesuaikan Kuota Item {analyzedProposalRecord.namaProposal}?
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Kuota master item di Proposal akan diperbarui agar cocok dengan jumlah unit pada
+                  BAST Dinas.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={syncingQuotas}
+                onClick={() => setIsQuotaSyncModalOpen(false)}
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                aria-label="Tutup"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="max-h-60 space-y-1.5 overflow-y-auto rounded-2xl border border-slate-200 bg-slate-50 p-3 text-xs">
+              {result.quotaDiscrepancies.map((d) => (
+                <div
+                  key={`confirm-sync-${d.kodeItem}`}
+                  className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 tabular-nums"
+                >
+                  <div className="min-w-0">
+                    <span className="font-bold text-slate-900">{d.kodeItem}</span>{' '}
+                    <span className="text-slate-600">· {d.namaItem}</span>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5 font-semibold">
+                    <span className="text-amber-700">{d.kuotaProposal}</span>
+                    <ArrowRight className="h-3.5 w-3.5 text-slate-400" />
+                    <span className="font-bold text-teal-700">{d.kuotaBast}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex items-start gap-2 rounded-xl border border-teal-200 bg-teal-50/70 px-3 py-2 text-[11px] leading-relaxed text-teal-900">
+              <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-teal-700" />
+              <p>
+                Aksi ini hanya memperbarui daftar kuota master item pada Proposal dan tidak memindah
+                atau menghapus KPM.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                disabled={syncingQuotas}
+                onClick={() => setIsQuotaSyncModalOpen(false)}
+                className="inline-flex min-h-[42px] flex-1 items-center justify-center rounded-xl border border-slate-200 bg-white px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={syncingQuotas}
+                onClick={() => void handleConfirmSyncItemQuotas()}
+                className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-amber-600 px-4 text-xs font-bold text-white hover:bg-amber-700 disabled:opacity-60"
+              >
+                {syncingQuotas ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                )}
+                <span>{syncingQuotas ? 'Menyimpan...' : 'Ya, Sesuaikan Kuota'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

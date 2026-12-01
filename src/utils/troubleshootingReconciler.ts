@@ -2,10 +2,12 @@ import {
   ItemBantuan,
   KpmRecord,
   ProposalRecord,
+  ProposalReportMetaEntry,
   ProposalSlotMap,
   WilayahKabKota,
 } from '../types/kpm';
 import {
+  buildMergedProposalSlots,
   formatAlamatLengkap,
   getAbsenSeq,
   getItemHierarchyRank,
@@ -647,13 +649,23 @@ export interface ReconciledItemComparison {
   kodeItem: string;
   namaItem: string;
   rincianBarangBast: string;
+  kuotaProposal: number;
   kuotaBast: number;
+  selisihKuotaProposalVsBast: number;
   usulanKpm: number;
   terisi: number;
   barisKosong: number;
   dikeluarkan: number;
   hasSequenceAnomaly?: boolean;
   blockRangesText?: string;
+}
+
+export interface ProposalQuotaDiscrepancyItem {
+  kodeItem: string;
+  namaItem: string;
+  kuotaProposal: number;
+  kuotaBast: number;
+  diff: number;
 }
 
 export interface OverQuotaCandidate {
@@ -746,14 +758,18 @@ export interface TroubleshootingReconcileResult {
   proposalSourceType: 'pdf' | 'database';
   generatedAt: string;
   placementStrategy: SlotPlacementStrategy;
+  hasExplicitProposalQuotas: boolean;
   mainRows: ReconciledMainRow[];
   excludedRows: ReconciledExcludedRow[];
   itemComparisons: ReconciledItemComparison[];
+  quotaDiscrepancies: ProposalQuotaDiscrepancyItem[];
+  recommendedBastItemQuotas: Record<string, number>;
   overQuotaGroups: OverQuotaItemGroup[];
   unmatchedBastRows: UnmatchedBastRow[];
   pengelolaImpacts: PengelolaImpactRow[];
   sequenceAnomalies: BastSequenceAnomaly[];
   totals: {
+    kuotaProposal: number;
     kuotaBast: number;
     usulanKpm: number;
     terisi: number;
@@ -996,6 +1012,84 @@ export function buildProposalRowsFromDatabase(params: {
   });
 }
 
+export function computeEffectiveProposalItemQuotas(params: {
+  proposal: ProposalRecord;
+  records: KpmRecord[];
+  allProposals: ProposalRecord[];
+  items: ItemBantuan[];
+  wilayahList: WilayahKabKota[];
+  proposalSlotMap: ProposalSlotMap;
+  reportMeta?: ProposalReportMetaEntry;
+}): {
+  quotas: Record<string, number>;
+  hasExplicitQuotas: boolean;
+} {
+  const { proposal, records, allProposals, items, wilayahList, proposalSlotMap, reportMeta } =
+    params;
+
+  const rawExplicit = reportMeta?.itemQuotas;
+  const explicitQuotas: Record<string, number> = {};
+  if (rawExplicit && typeof rawExplicit === 'object') {
+    for (const [rawCode, rawVal] of Object.entries(rawExplicit)) {
+      const code = rawCode.trim().toUpperCase();
+      const num = Number(rawVal);
+      if (code && Number.isFinite(num) && num >= 0) {
+        explicitQuotas[code] = Math.round(num);
+      }
+    }
+  }
+  if (Object.keys(explicitQuotas).length > 0) {
+    return {
+      quotas: explicitQuotas,
+      hasExplicitQuotas: true,
+    };
+  }
+
+  const proposalRecords = records.filter(
+    (r) =>
+      r.validasi === 'accepted' &&
+      (r.proposalId
+        ? r.proposalId === proposal.id
+        : r.proposal === proposal.namaProposal && r.tahun === proposal.tahun)
+  );
+
+  const { state: slotState } = resolveProposalSlotStateForGroup(
+    proposalSlotMap,
+    proposal.id,
+    proposal.namaProposal,
+    proposal.tahun,
+    allProposals
+  );
+
+  const mergedSlots = buildMergedProposalSlots({
+    groupRecords: proposalRecords,
+    slotState,
+    proposals: allProposals,
+    catalog: items,
+    wilayahList,
+  });
+
+  const computedQuotas: Record<string, number> = {};
+  for (const rec of proposalRecords) {
+    const code = (rec.item || '').trim().toUpperCase();
+    if (code) {
+      computedQuotas[code] = (computedQuotas[code] ?? 0) + 1;
+    }
+  }
+  for (const slot of mergedSlots) {
+    if (slot.kind !== 'empty') continue;
+    const code = (slot.emptySlot.item || '').trim().toUpperCase();
+    if (code) {
+      computedQuotas[code] = (computedQuotas[code] ?? 0) + 1;
+    }
+  }
+
+  return {
+    quotas: computedQuotas,
+    hasExplicitQuotas: false,
+  };
+}
+
 export function reconcileProposalWithBast(params: {
   proposalRows: ProposalExtractedRow[];
   bastRows: BastExtractedRow[];
@@ -1005,6 +1099,8 @@ export function reconcileProposalWithBast(params: {
   catalog?: ItemBantuan[];
   tahun?: string;
   overrides?: TroubleshootingManualOverrides;
+  proposalItemQuotas?: Record<string, number>;
+  hasExplicitProposalQuotas?: boolean;
 }): TroubleshootingReconcileResult {
   const {
     proposalRows,
@@ -1015,7 +1111,22 @@ export function reconcileProposalWithBast(params: {
     catalog = [],
     tahun: explicitTahun,
     overrides,
+    proposalItemQuotas,
+    hasExplicitProposalQuotas = false,
   } = params;
+
+  const normalizedProposalQuotas: Record<string, number> = {};
+  let hasAnyPassedProposalQuotas = false;
+  if (proposalItemQuotas && typeof proposalItemQuotas === 'object') {
+    for (const [rawCode, rawVal] of Object.entries(proposalItemQuotas)) {
+      const code = rawCode.trim().toUpperCase();
+      const num = Number(rawVal);
+      if (code && Number.isFinite(num) && num >= 0) {
+        normalizedProposalQuotas[code] = Math.round(num);
+        hasAnyPassedProposalQuotas = true;
+      }
+    }
+  }
 
   const targetYear =
     (explicitTahun || '').trim() ||
@@ -1405,8 +1516,11 @@ export function reconcileProposalWithBast(params: {
 
   // Tentukan KPM yang MASUK vs DIKELUARKAN per kode item (mendukung pilihan manual admin!)
   // Urutkan kode item mengikuti hirarki resmi item pada tahun terkait (getItemHierarchyRank)
+  const quotaOnlyCodes = Object.entries(normalizedProposalQuotas)
+    .filter(([, val]) => val > 0)
+    .map(([code]) => code);
   const orderedItemCodes = Array.from(
-    new Set([...bastBlocks.map((b) => b.itemCode), ...proposalItemOrder])
+    new Set([...bastBlocks.map((b) => b.itemCode), ...proposalItemOrder, ...quotaOnlyCodes])
   ).sort((a, b) => {
     if (a === 'LAINNYA' && b !== 'LAINNYA') return 1;
     if (b === 'LAINNYA' && a !== 'LAINNYA') return -1;
@@ -1815,6 +1929,11 @@ export function reconcileProposalWithBast(params: {
   const itemComparisons: ReconciledItemComparison[] = orderedItemCodes.map((code) => {
     const kuotaBast = bastQuotaByItem.get(code) ?? 0;
     const usulanKpm = proposalTotalByItem.get(code) ?? 0;
+    const kuotaProposal =
+      proposalSourceType === 'database' && (hasExplicitProposalQuotas || hasAnyPassedProposalQuotas)
+        ? (normalizedProposalQuotas[code] ?? 0)
+        : usulanKpm;
+    const selisihKuotaProposalVsBast = kuotaProposal - kuotaBast;
     const terisi = consumedCountByItem.get(code) ?? 0;
     const barisKosong = Math.max(0, kuotaBast - terisi);
     const dikeluarkan = (excludedQueueByItem.get(code) || []).length;
@@ -1830,7 +1949,9 @@ export function reconcileProposalWithBast(params: {
       kodeItem: code,
       namaItem: getTroubleshootingItemName(code, catalog, targetYear),
       rincianBarangBast,
+      kuotaProposal,
       kuotaBast,
+      selisihKuotaProposalVsBast,
       usulanKpm,
       terisi,
       barisKosong,
@@ -1840,7 +1961,29 @@ export function reconcileProposalWithBast(params: {
     };
   });
 
+  const quotaDiscrepancies: ProposalQuotaDiscrepancyItem[] =
+    proposalSourceType === 'database'
+      ? itemComparisons
+          .filter((ic) => ic.kodeItem !== 'LAINNYA' && ic.kuotaProposal !== ic.kuotaBast)
+          .map((ic) => ({
+            kodeItem: ic.kodeItem,
+            namaItem: ic.namaItem,
+            kuotaProposal: ic.kuotaProposal,
+            kuotaBast: ic.kuotaBast,
+            diff: ic.selisihKuotaProposalVsBast,
+          }))
+      : [];
+
+  const recommendedBastItemQuotas: Record<string, number> = {};
+  for (const ic of itemComparisons) {
+    const code = (ic.kodeItem || '').trim().toUpperCase();
+    if (code && code !== 'LAINNYA' && ic.kuotaBast > 0) {
+      recommendedBastItemQuotas[code] = ic.kuotaBast;
+    }
+  }
+
   const totals = {
+    kuotaProposal: itemComparisons.reduce((s, r) => s + r.kuotaProposal, 0),
     kuotaBast: indexedBastSlots.length,
     usulanKpm: cleanProposalRows.length,
     terisi: itemComparisons.reduce((s, r) => s + r.terisi, 0),
@@ -1892,9 +2035,12 @@ export function reconcileProposalWithBast(params: {
     proposalSourceType,
     generatedAt: new Date().toISOString(),
     placementStrategy,
+    hasExplicitProposalQuotas,
     mainRows,
     excludedRows,
     itemComparisons,
+    quotaDiscrepancies,
+    recommendedBastItemQuotas,
     overQuotaGroups,
     unmatchedBastRows,
     pengelolaImpacts,

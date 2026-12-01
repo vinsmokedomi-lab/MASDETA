@@ -142,6 +142,8 @@ export type ProposalTipe = 'Murni' | 'Perubahan';
 
 export type ProposalLockStatus = 'unlocked' | 'locked';
 
+export type ProposalExecutionStatus = 'terlaksana' | 'pending' | 'batal';
+
 export interface ProposalChecklist {
   docx: boolean;
   dinas: boolean;
@@ -660,6 +662,9 @@ export interface TroubleshootingReconcileSnapshot {
   filledFromDatabaseKpmIds: string[];
   filledFromDatabaseOriginalItems?: Record<string, string>;
   createdFromBastKpmIds?: string[];
+  hadPreviousItemQuotas?: boolean;
+  previousItemQuotas?: Record<string, number>;
+  updatedItemQuotas?: boolean;
 }
 
 export type ProposalDestinationType = 'OPD' | 'Kecamatan' | 'Kelurahan';
@@ -811,6 +816,7 @@ export interface ProposalReportMetaEntry {
   photoCrops?: Record<string, PhotoSmartCropBox>;
   autoAdjustEnabled?: boolean;
   itemQuotas?: Record<string, number>;
+  executionStatus?: ProposalExecutionStatus;
   updatedAt?: string;
 }
 

@@ -152,7 +152,10 @@ import {
   WilayahKabKota,
   resolveScheduleBookId,
 } from './types/kpm';
-import { TroubleshootingReconcileResult } from './utils/troubleshootingReconciler';
+import {
+  ProposalQuotaDiscrepancyItem,
+  TroubleshootingReconcileResult,
+} from './utils/troubleshootingReconciler';
 import type {
   ExcludeApplyResult,
   ExcludeApplyTarget,
@@ -160,6 +163,7 @@ import type {
 import {
   getTodayLocalIsoDate,
   normalizePejabatNipNumber,
+  resolveEffectiveProposalExecutionStatus,
   upgradeLegacyBastConfigTo2026,
   upgradeLegacySptjmConfigTo2026,
 } from './utils/pdfFormatHelpers';
@@ -11537,6 +11541,7 @@ export default function App() {
     proposalId: string;
     result: TroubleshootingReconcileResult;
     goToProposalDetail: boolean;
+    syncItemQuotas?: boolean;
   }): Promise<{
     ok: boolean;
     snapshot?: TroubleshootingReconcileSnapshot;
@@ -11568,6 +11573,33 @@ export default function App() {
       setFeedback({ type: 'error', message: msg });
       return { ok: false, error: msg };
     }
+
+    const effectiveExecution = resolveEffectiveProposalExecutionStatus({
+      proposalName: prop.namaProposal,
+      tahun: prop.tahun,
+      reportMeta: proposalReportMetaMapRef.current[prop.id],
+      schedules: schedulesWithBooks,
+      scheduleBooks: scheduleBooksState.books,
+      scheduleBookMap: scheduleBooksState.scheduleBookMap,
+    });
+    const isProposalTerlaksana = effectiveExecution.status === 'terlaksana';
+
+    const bastItemQuotas: Record<string, number> = {};
+    for (const ic of params.result.itemComparisons) {
+      const code = (ic.kodeItem || '').trim().toUpperCase();
+      if (code && code !== 'LAINNYA' && ic.kuotaBast > 0) {
+        bastItemQuotas[code] = ic.kuotaBast;
+      }
+    }
+    const prevMetaItemQuotas = proposalReportMetaMapRef.current[prop.id]?.itemQuotas;
+    const hadPreviousItemQuotas = Boolean(
+      prevMetaItemQuotas && Object.keys(prevMetaItemQuotas).length > 0
+    );
+    const previousItemQuotas = hadPreviousItemQuotas ? { ...prevMetaItemQuotas } : undefined;
+    const shouldUpdateItemQuotas =
+      !isProposalTerlaksana &&
+      params.syncItemQuotas !== false &&
+      Object.keys(bastItemQuotas).length > 0;
 
     const now = new Date().toISOString();
     const proposalRecords = records.filter(
@@ -11784,6 +11816,9 @@ export default function App() {
       movedOverQuotaKpmIds,
       filledFromDatabaseKpmIds: [],
       createdFromBastKpmIds,
+      hadPreviousItemQuotas,
+      previousItemQuotas,
+      updatedItemQuotas: shouldUpdateItemQuotas,
     };
 
     const actDetailParts = [
@@ -11794,6 +11829,11 @@ export default function App() {
       ...(createdFromBastKpmIds.length > 0
         ? [`${createdFromBastKpmIds.length} KPM baru ditambahkan dari Nama BAST`]
         : []),
+      ...(shouldUpdateItemQuotas
+        ? ['kuota master item disesuaikan ke BAST']
+        : isProposalTerlaksana
+          ? ['kuota item dilindungi (Terlaksana)']
+          : []),
     ];
 
     const actEntry = createActivityHistoryEntry('reconcile_apply', {
@@ -11857,14 +11897,7 @@ export default function App() {
 
     persistProposalSlotMap(nextSlotMap, nextRecords);
     persistReconcileSnapshots(nextSnapshots);
-    const bastItemQuotas: Record<string, number> = {};
-    for (const ic of params.result.itemComparisons) {
-      const code = (ic.kodeItem || '').trim().toUpperCase();
-      if (code && code !== 'LAINNYA' && ic.kuotaBast > 0) {
-        bastItemQuotas[code] = ic.kuotaBast;
-      }
-    }
-    if (Object.keys(bastItemQuotas).length > 0) {
+    if (shouldUpdateItemQuotas) {
       handleSaveProposalReportMeta(prop.id, { itemQuotas: bastItemQuotas });
     }
     setKpmAuditLogs(nextAuditLogs);
@@ -11882,7 +11915,7 @@ export default function App() {
         createdFromBastKpmIds.length > 0
           ? `, ${createdFromBastKpmIds.length} KPM baru dari BAST`
           : ''
-      }).`,
+      }${shouldUpdateItemQuotas ? ', kuota item disesuaikan' : ''}).`,
     });
 
     return { ok: true, snapshot };
@@ -12112,6 +12145,25 @@ export default function App() {
 
     persistProposalSlotMap(nextSlotMap, nextRecords);
     persistReconcileSnapshots(nextSnapshots);
+    if (snapshot.updatedItemQuotas) {
+      const currentExec = prop
+        ? resolveEffectiveProposalExecutionStatus({
+            proposalName: prop.namaProposal,
+            tahun: prop.tahun,
+            reportMeta: proposalReportMetaMapRef.current[prop.id],
+            schedules: schedulesWithBooks,
+            scheduleBooks: scheduleBooksState.books,
+            scheduleBookMap: scheduleBooksState.scheduleBookMap,
+          })
+        : null;
+      if (currentExec?.status !== 'terlaksana') {
+        handleSaveProposalReportMeta(snapshot.proposalId, {
+          itemQuotas: snapshot.hadPreviousItemQuotas
+            ? snapshot.previousItemQuotas
+            : undefined,
+        });
+      }
+    }
     if (highlightEmptySlotsProposalId === snapshot.proposalId) {
       setHighlightEmptySlotsProposalId(null);
     }
@@ -12130,6 +12182,93 @@ export default function App() {
       message: successMsg,
       warning: conflictNames.length > 0 ? conflictNote.trim() : undefined,
     };
+  };
+
+  const handleSyncProposalItemQuotas = async (params: {
+    proposalId: string;
+    bastItemQuotas: Record<string, number>;
+    proposalName: string;
+    discrepancies: ProposalQuotaDiscrepancyItem[];
+  }): Promise<{ ok: boolean; error?: string }> => {
+    if (!requirePermission('update', 'menyesuaikan kuota master item proposal')) {
+      return { ok: false, error: 'Akses ditolak atau aplikasi sedang dalam mode Offline.' };
+    }
+    const prop = proposals.find((p) => p.id === params.proposalId);
+    if (!prop) {
+      const msg = 'Proposal tujuan tidak ditemukan di database.';
+      setFeedback({ type: 'error', message: msg });
+      return { ok: false, error: msg };
+    }
+    if (prop.status === 'locked') {
+      const msg = `Proposal "${prop.namaProposal}" berstatus Terkunci dan kuota itemnya tidak dapat diubah.`;
+      setFeedback({ type: 'error', message: msg });
+      return { ok: false, error: msg };
+    }
+    const effectiveExecution = resolveEffectiveProposalExecutionStatus({
+      proposalName: prop.namaProposal,
+      tahun: prop.tahun,
+      reportMeta: proposalReportMetaMapRef.current[prop.id],
+      schedules: schedulesWithBooks,
+      scheduleBooks: scheduleBooksState.books,
+      scheduleBookMap: scheduleBooksState.scheduleBookMap,
+    });
+    if (effectiveExecution.status === 'terlaksana') {
+      const msg = `Proposal "${prop.namaProposal}" berstatus Terlaksana — kuota master item dilindungi dan tidak boleh diubah.`;
+      setFeedback({ type: 'error', message: msg });
+      return { ok: false, error: msg };
+    }
+
+    const cleanedQuotas: Record<string, number> = {};
+    for (const [rawCode, rawVal] of Object.entries(params.bastItemQuotas || {})) {
+      const code = rawCode.trim().toUpperCase();
+      const num = Math.round(Number(rawVal));
+      if (code && code !== 'LAINNYA' && Number.isFinite(num) && num > 0) {
+        cleanedQuotas[code] = num;
+      }
+    }
+    if (Object.keys(cleanedQuotas).length === 0) {
+      const msg = 'Tidak ada kuota master item BAST yang valid untuk disinkronkan.';
+      setFeedback({ type: 'error', message: msg });
+      return { ok: false, error: msg };
+    }
+
+    handleSaveProposalReportMeta(prop.id, { itemQuotas: cleanedQuotas });
+
+    const summaryText =
+      params.discrepancies.length > 0
+        ? params.discrepancies
+            .map((d) => `${d.kodeItem}: ${d.kuotaProposal} → ${d.kuotaBast}`)
+            .join(', ')
+        : Object.entries(cleanedQuotas)
+            .map(([k, v]) => `${k}: ${v}`)
+            .join(', ');
+
+    const actEntry = createActivityHistoryEntry('proposal_updated', {
+      proposalName: prop.namaProposal,
+      detail: `Menyesuaikan kuota master item Proposal ${prop.namaProposal} (${prop.tahun}) mengikuti BAST Dinas (${summaryText}).`,
+      tahun: prop.tahun,
+      action: 'entered',
+    });
+    const nextHistory = [actEntry, ...proposalHistory];
+    setProposalHistory(nextHistory);
+    if (supabaseReadyRef.current) {
+      void runSupabaseMutation(
+        () =>
+          upsertProposalsBatchInSupabase({
+            proposals: [],
+            historyEntries: [actEntry],
+          }),
+        'Gagal mencatat riwayat penyesuaian kuota item proposal'
+      );
+    } else {
+      void syncOperationalData({ proposalHistory: nextHistory }, 'update');
+    }
+
+    setFeedback({
+      type: 'success',
+      message: `Kuota master item Proposal "${prop.namaProposal}" berhasil disesuaikan mengikuti BAST Dinas.`,
+    });
+    return { ok: true };
   };
 
   const handleApplyExcludeToArsip = async (params: {
@@ -13769,6 +13908,7 @@ export default function App() {
                 schedules={schedulesWithBooks}
                 scheduleBooks={scheduleBooksState.books}
                 scheduleBookMap={scheduleBooksState.scheduleBookMap}
+                proposalReportMetaMap={proposalReportMetaMap}
                 yearOptions={allKnownYears}
                 selectedYear={selectedYear}
                 onChangeYear={setSelectedYear}
@@ -13980,6 +14120,7 @@ export default function App() {
             onBulkPermanentDeleteKpms={handleBulkPermanentDeleteKpms}
             reconcileSnapshots={reconcileSnapshots}
             onApplyTroubleshootingReconciliation={handleApplyTroubleshootingReconciliation}
+            onSyncProposalItemQuotas={handleSyncProposalItemQuotas}
             onApplyExcludeToArsip={handleApplyExcludeToArsip}
             onUndoTroubleshootingSnapshot={handleUndoTroubleshootingSnapshot}
             onOpenProposalDetailFromTroubleshooting={(proposalId) =>
