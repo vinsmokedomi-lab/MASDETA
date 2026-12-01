@@ -63,6 +63,8 @@ import {
 
 import {
   buildMergedProposalSlots,
+  getItemHierarchyRank,
+  getItemsForYear,
   resolveProposalSlotStateForGroup,
 } from '../utils/imageProcessor';
 import { useIsDesktopWeb } from '../utils/platform';
@@ -140,7 +142,7 @@ const DEFAULT_TROUBLESHOOTING_OVERRIDES: TroubleshootingManualOverrides = {
   placementStrategy: 'proposal_order',
 };
 
-const TROUBLESHOOTING_SESSION_KEY = 'masdeta_troubleshooting_workspace_v1';
+const TROUBLESHOOTING_SESSION_KEY = 'masdeta_troubleshooting_workspace_v2';
 
 let moduleTroubleshootingWorkspace: TroubleshootingWorkspaceCache | null = null;
 
@@ -420,19 +422,6 @@ export function TroubleshootingView({
     }
   };
 
-  const result: TroubleshootingReconcileResult | null = useMemo(() => {
-    if (!rawSource) return null;
-    return reconcileProposalWithBast({
-      proposalRows: rawSource.proposalRows,
-      bastRows: rawSource.bastRows,
-      proposalTitle: rawSource.proposalTitle,
-      bastTitle: rawSource.bastTitle,
-      proposalSourceType: rawSource.proposalSourceType,
-      catalog: items,
-      overrides,
-    });
-  }, [rawSource, items, overrides]);
-
   // Daftar proposal database beserta jumlah KPM accepted
   const proposalOptions = useMemo(() => {
     const countMap = new Map<string, number>();
@@ -465,6 +454,31 @@ export function TroubleshootingView({
     () => proposalOptions.find((opt) => opt.proposal.id === selectedProposalId) ?? null,
     [proposalOptions, selectedProposalId]
   );
+
+  const targetYear = useMemo(() => {
+    if (rawSource?.proposalSourceType === 'database' && selectedProposalOption?.proposal.tahun) {
+      return selectedProposalOption.proposal.tahun;
+    }
+    const propMatch = (rawSource?.proposalTitle || '').match(/\b(20\d{2})\b/);
+    if (propMatch) return propMatch[1];
+    const bastMatch = (rawSource?.bastTitle || '').match(/\b(20\d{2})\b/);
+    if (bastMatch) return bastMatch[1];
+    return selectedProposalOption?.proposal.tahun || '';
+  }, [rawSource, selectedProposalOption]);
+
+  const result: TroubleshootingReconcileResult | null = useMemo(() => {
+    if (!rawSource) return null;
+    return reconcileProposalWithBast({
+      proposalRows: rawSource.proposalRows,
+      bastRows: rawSource.bastRows,
+      proposalTitle: rawSource.proposalTitle,
+      bastTitle: rawSource.bastTitle,
+      proposalSourceType: rawSource.proposalSourceType,
+      catalog: items,
+      tahun: targetYear,
+      overrides,
+    });
+  }, [rawSource, items, targetYear, overrides]);
 
   const canProcess = useMemo(() => {
     if (processing) return false;
@@ -885,10 +899,17 @@ export function TroubleshootingView({
   };
 
   const availableBastItemCodeOptions = useMemo(() => {
-    const codeSet = new Set<string>(Object.keys(TROUBLESHOOTING_ITEM_META));
-    for (const it of items) {
+    const yearCatalog = getItemsForYear(items, targetYear || 'all');
+    const sourceItems = yearCatalog.length > 0 ? yearCatalog : items;
+    const codeSet = new Set<string>();
+    for (const it of sourceItems) {
       const c = (it.code || '').trim().toUpperCase();
       if (c && c !== 'LAINNYA') codeSet.add(c);
+    }
+    if (codeSet.size === 0) {
+      for (const c of Object.keys(TROUBLESHOOTING_ITEM_META)) {
+        codeSet.add(c);
+      }
     }
     if (result) {
       for (const comp of result.itemComparisons) {
@@ -896,11 +917,18 @@ export function TroubleshootingView({
         if (c && c !== 'LAINNYA') codeSet.add(c);
       }
     }
-    return Array.from(codeSet).map((code) => ({
-      code,
-      label: `${code} — ${getTroubleshootingItemName(code, items)}`,
-    }));
-  }, [items, result]);
+    return Array.from(codeSet)
+      .sort((a, b) => {
+        const rankA = getItemHierarchyRank(a, targetYear, items);
+        const rankB = getItemHierarchyRank(b, targetYear, items);
+        if (rankA !== rankB) return rankA - rankB;
+        return a.localeCompare(b, 'id');
+      })
+      .map((code) => ({
+        code,
+        label: `${code} — ${getTroubleshootingItemName(code, items, targetYear)}`,
+      }));
+  }, [items, targetYear, result]);
 
   // === HANDLER SALIN RINGKASAN WHATSAPP ===
   const handleCopyWhatsAppSummary = async () => {

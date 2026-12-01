@@ -63,7 +63,7 @@ async function callServerExtractFallback(params: {
   }
 
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 90_000);
+  const timeoutId = setTimeout(() => controller.abort(), 150_000);
 
   try {
     const response = await fetch(endpoint, {

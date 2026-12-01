@@ -75,6 +75,7 @@ import {
   getAbsenSeq,
   getDocumentDownloadHref,
   getItemHierarchyRank,
+  getItemsForYear,
   getKpmSubItemStatusList,
   removeDocumentFromDrive,
   resolveKpmDomicile,
@@ -359,6 +360,8 @@ export function ProposalDetailView({
     subtitle: string;
   } | null>(null);
   const [drillQuery, setDrillQuery] = useState('');
+  const [isItemQuotaModalOpen, setIsItemQuotaModalOpen] = useState(false);
+  const [itemQuotaDraft, setItemQuotaDraft] = useState<Record<string, string>>({});
 
   const matchedBastSchedule = useMemo(
     () =>
@@ -1076,6 +1079,179 @@ export function ProposalDetailView({
       wilayahList,
     });
   }, [proposalSlotMap, proposal.id, proposal.namaProposal, proposal.tahun, allProposals, proposalRecords, items, wilayahList]);
+
+  const catalogItemsForYear = useMemo(() => {
+    const forYear = getItemsForYear(items, proposal.tahun);
+    const source = forYear.length > 0 ? forYear : getItemsForYear(items, 'all');
+    return [...source].sort((a, b) => {
+      const rankA = getItemHierarchyRank(a.code, proposal.tahun, items);
+      const rankB = getItemHierarchyRank(b.code, proposal.tahun, items);
+      if (rankA !== rankB) return rankA - rankB;
+      return a.code.localeCompare(b.code, 'id');
+    });
+  }, [items, proposal.tahun]);
+
+  const itemQuotaOverview = useMemo(() => {
+    const selectedMap = new Map<string, number>();
+    let unassignedKpmCount = 0;
+    for (const rec of proposalRecords) {
+      const code = (rec.item || '').trim();
+      if (!code) {
+        unassignedKpmCount += 1;
+        continue;
+      }
+      selectedMap.set(code, (selectedMap.get(code) ?? 0) + 1);
+    }
+
+    const emptySlotItemMap = new Map<string, number>();
+    let untaggedEmptySlots = 0;
+    for (const slot of mergedProposalSlots) {
+      if (slot.kind !== 'empty') continue;
+      const code = (slot.emptySlot.item || '').trim();
+      if (code) {
+        emptySlotItemMap.set(code, (emptySlotItemMap.get(code) ?? 0) + 1);
+      } else {
+        untaggedEmptySlots += 1;
+      }
+    }
+
+    const rawExplicit = reportMeta?.itemQuotas;
+    const explicitQuotas: Record<string, number> = {};
+    if (rawExplicit && typeof rawExplicit === 'object') {
+      for (const [rawCode, rawVal] of Object.entries(rawExplicit)) {
+        const code = rawCode.trim();
+        const num = Number(rawVal);
+        if (code && Number.isFinite(num) && num >= 0) {
+          explicitQuotas[code] = Math.round(num);
+        }
+      }
+    }
+    const hasExplicitQuotas = Object.keys(explicitQuotas).length > 0;
+
+    const activeCodes = new Set<string>();
+    for (const code of selectedMap.keys()) activeCodes.add(code);
+    for (const code of emptySlotItemMap.keys()) activeCodes.add(code);
+    for (const [code, val] of Object.entries(explicitQuotas)) {
+      if (val > 0) activeCodes.add(code);
+    }
+
+    const rows = Array.from(activeCodes)
+      .map((code) => {
+        const pkg = resolvePackageForKpm(items, proposal.tahun, code);
+        const selectedCount = selectedMap.get(code) ?? 0;
+        const emptySlotCount = emptySlotItemMap.get(code) ?? 0;
+        const quota = hasExplicitQuotas
+          ? (explicitQuotas[code] ?? 0)
+          : selectedCount + emptySlotCount;
+        return {
+          code,
+          name: pkg.name || code,
+          quota,
+          selectedCount,
+          emptySlotCount,
+          diff: selectedCount - quota,
+        };
+      })
+      .sort((a, b) => {
+        const rankA = getItemHierarchyRank(a.code, proposal.tahun, items);
+        const rankB = getItemHierarchyRank(b.code, proposal.tahun, items);
+        if (rankA !== rankB) return rankA - rankB;
+        return a.code.localeCompare(b.code, 'id');
+      });
+
+    const totalQuota = rows.reduce((sum, r) => sum + r.quota, 0);
+    const totalSelected = rows.reduce((sum, r) => sum + r.selectedCount, 0);
+
+    // Katalog lengkap + kode ekstra yang ada di proposal untuk modal pengaturan kuota
+    const modalCodesSet = new Set<string>();
+    for (const item of catalogItemsForYear) {
+      if (item.code.trim()) modalCodesSet.add(item.code.trim());
+    }
+    for (const code of activeCodes) modalCodesSet.add(code);
+
+    const editableItems = Array.from(modalCodesSet)
+      .map((code) => {
+        const pkg = resolvePackageForKpm(items, proposal.tahun, code);
+        const selectedCount = selectedMap.get(code) ?? 0;
+        const emptySlotCount = emptySlotItemMap.get(code) ?? 0;
+        const currentQuota = hasExplicitQuotas
+          ? (explicitQuotas[code] ?? 0)
+          : selectedCount + emptySlotCount;
+        return {
+          code,
+          name: pkg.name || code,
+          selectedCount,
+          emptySlotCount,
+          currentQuota,
+        };
+      })
+      .sort((a, b) => {
+        const rankA = getItemHierarchyRank(a.code, proposal.tahun, items);
+        const rankB = getItemHierarchyRank(b.code, proposal.tahun, items);
+        if (rankA !== rankB) return rankA - rankB;
+        return a.code.localeCompare(b.code, 'id');
+      });
+
+    return {
+      hasExplicitQuotas,
+      rows,
+      editableItems,
+      totalQuota,
+      totalSelected,
+      unassignedKpmCount,
+      untaggedEmptySlots,
+    };
+  }, [
+    proposalRecords,
+    mergedProposalSlots,
+    reportMeta?.itemQuotas,
+    items,
+    proposal.tahun,
+    catalogItemsForYear,
+  ]);
+
+  const itemQuotaDraftTotal = useMemo(
+    () =>
+      Object.values(itemQuotaDraft).reduce((sum, val) => {
+        const parsed = Number.parseInt(val, 10);
+        return sum + (Number.isFinite(parsed) && parsed > 0 ? parsed : 0);
+      }, 0),
+    [itemQuotaDraft]
+  );
+
+  const canEditItemQuotas = Boolean(
+    onSaveProposalReportMeta && canUpdate && proposal.status !== 'locked' && !isOffline
+  );
+
+  const openItemQuotaModal = () => {
+    const draft: Record<string, string> = {};
+    for (const entry of itemQuotaOverview.editableItems) {
+      draft[entry.code] = entry.currentQuota > 0 ? String(entry.currentQuota) : '';
+    }
+    setItemQuotaDraft(draft);
+    setIsItemQuotaModalOpen(true);
+  };
+
+  const handleSaveItemQuotas = () => {
+    if (!onSaveProposalReportMeta) return;
+    const nextQuotas: Record<string, number> = {};
+    for (const [code, rawVal] of Object.entries(itemQuotaDraft)) {
+      const parsed = Number.parseInt(rawVal, 10);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        nextQuotas[code] = parsed;
+      }
+    }
+    onSaveProposalReportMeta(proposal.id, {
+      itemQuotas: Object.keys(nextQuotas).length > 0 ? nextQuotas : undefined,
+    });
+    setIsItemQuotaModalOpen(false);
+  };
+
+  const handleResetItemQuotas = () => {
+    if (!onSaveProposalReportMeta) return;
+    onSaveProposalReportMeta(proposal.id, { itemQuotas: undefined });
+    setIsItemQuotaModalOpen(false);
+  };
 
   const orderedProposalRecords = useMemo(() => {
     const slotNumberByRecordId = new Map<string, number>();
@@ -2737,69 +2913,165 @@ export function ProposalDetailView({
           </section>
         )}
 
-        {/* Rekap Item (Collapsible + Clickable KPM list) */}
+        {/* Rekap Item: Kuota Proposal vs Akumulasi Pilihan KPM */}
         <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
-          <button
-            type="button"
-            aria-expanded={expandedSections.item}
-            onClick={() => toggleBreakdownSection('item')}
-            className={`flex w-full items-center justify-between gap-2 px-4 py-3 text-left transition-colors hover:bg-slate-50/80 ${
+          <div
+            className={`flex items-center justify-between gap-2 px-4 py-3 ${
               expandedSections.item ? 'border-b border-slate-100' : ''
             }`}
           >
-            <div className="flex min-w-0 items-center gap-2">
-              <h2 className="text-sm font-bold text-slate-900">Item</h2>
-              <span className="text-xs font-medium text-slate-500 tabular-nums">
-                · {itemBreakdown.length} Item
-              </span>
-            </div>
-            <ChevronDown
-              className={`h-4 w-4 shrink-0 text-slate-500 transition-transform duration-200 ${
-                expandedSections.item ? 'rotate-180' : ''
-              }`}
-            />
-          </button>
+            <button
+              type="button"
+              aria-expanded={expandedSections.item}
+              onClick={() => toggleBreakdownSection('item')}
+              className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg text-left transition-colors hover:text-teal-800"
+            >
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <h2 className="text-sm font-bold text-slate-900">Item</h2>
+                  <span className="text-xs font-medium text-slate-500 tabular-nums">
+                    · {itemQuotaOverview.rows.length} Item
+                  </span>
+                </div>
+                <p className="mt-0.5 text-[11px] font-medium text-slate-500 tabular-nums">
+                  Kuota {itemQuotaOverview.totalQuota}/{kpmCounts.quota} · Pilihan KPM {itemQuotaOverview.totalSelected}
+                </p>
+              </div>
+              <ChevronDown
+                className={`h-4 w-4 shrink-0 text-slate-500 transition-transform duration-200 ${
+                  expandedSections.item ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+            {canEditItemQuotas && (
+              <button
+                type="button"
+                onClick={openItemQuotaModal}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:border-teal-300 hover:bg-teal-50 hover:text-teal-800"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                <span>Atur Kuota</span>
+              </button>
+            )}
+          </div>
           {expandedSections.item && (
-            itemBreakdown.length === 0 ? (
-              <p className="px-4 py-6 text-center text-xs text-slate-400">
-                Belum ada item bantuan tercatat.
-              </p>
-            ) : (
-              <div className="divide-y divide-slate-100">
-                {itemBreakdown.map((row) => (
+            itemQuotaOverview.rows.length === 0 ? (
+              <div className="px-4 py-6 text-center">
+                <p className="text-xs text-slate-400">
+                  Belum ada kuota item maupun pilihan KPM tercatat.
+                </p>
+                {canEditItemQuotas && (
                   <button
-                    key={row.code}
                     type="button"
-                    onClick={() => {
-                      setDrillQuery('');
-                      setKpmFilterDrill({
-                        kind: 'item',
-                        key: row.code,
-                        title: `${row.code} — ${row.name}`,
-                        subtitle: `${row.total} KPM · Item Bantuan`,
-                      });
-                    }}
-                    className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-teal-50/50 active:bg-teal-50"
+                    onClick={openItemQuotaModal}
+                    className="mt-2.5 inline-flex items-center gap-1.5 rounded-xl border border-teal-200 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-100"
                   >
-                    <div className="flex min-w-0 items-center gap-3">
-                      <span className="flex h-9 w-11 shrink-0 items-center justify-center rounded-xl bg-teal-50 text-xs font-semibold text-teal-800">
-                        {row.code}
-                      </span>
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-normal text-slate-800">{row.name}</p>
-                        <p className="text-[11px] text-slate-500 tabular-nums">
-                          {row.accepted} Diterima · Ketuk untuk lihat KPM
-                        </p>
-                      </div>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      <span className="text-sm font-semibold text-slate-700 tabular-nums">
-                        {row.total}
-                      </span>
-                      <ChevronRight className="h-4 w-4 text-slate-400" />
-                    </div>
+                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                    <span>Atur Kuota Item Proposal</span>
                   </button>
-                ))}
+                )}
+              </div>
+            ) : (
+              <div>
+                <div className="flex items-center justify-between gap-3 border-b border-slate-100 bg-slate-50/80 px-4 py-2 text-[11px] font-semibold text-slate-500">
+                  <span className="min-w-0 flex-1">Item Bantuan</span>
+                  <div className="flex shrink-0 items-center gap-3">
+                    <span className="w-20 text-right">Kuota Proposal</span>
+                    <span className="w-20 text-right">Pilihan KPM</span>
+                    <span className="w-4" aria-hidden="true" />
+                  </div>
+                </div>
+                <div className="divide-y divide-slate-100">
+                  {itemQuotaOverview.rows.map((row) => {
+                    const statusText =
+                      row.quota === 0 && row.selectedCount > 0
+                        ? itemQuotaOverview.hasExplicitQuotas
+                          ? 'Kuota belum diatur · Ketuk untuk lihat KPM'
+                          : `${row.selectedCount} KPM · Ketuk untuk lihat KPM`
+                        : row.diff < 0
+                          ? `Kurang ${Math.abs(row.diff)} KPM · Ketuk untuk lihat KPM`
+                          : row.diff > 0
+                            ? `Melebihi kuota +${row.diff} · Ketuk untuk lihat KPM`
+                            : 'Kuota terpenuhi · Ketuk untuk lihat KPM';
+                    const statusColor =
+                      row.diff < 0 || (row.quota === 0 && row.selectedCount > 0 && itemQuotaOverview.hasExplicitQuotas)
+                        ? 'text-amber-700'
+                        : row.diff > 0
+                          ? 'text-rose-600'
+                          : 'text-teal-700';
+                    const selectedColor =
+                      row.diff < 0
+                        ? 'text-amber-700'
+                        : row.diff > 0
+                          ? 'text-rose-700'
+                          : 'text-teal-800';
+
+                    return (
+                      <button
+                        key={row.code}
+                        type="button"
+                        onClick={() => {
+                          setDrillQuery('');
+                          setKpmFilterDrill({
+                            kind: 'item',
+                            key: row.code,
+                            title: `${row.code} — ${row.name}`,
+                            subtitle: `Kuota Proposal ${row.quota} · Pilihan KPM ${row.selectedCount}`,
+                          });
+                        }}
+                        className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-teal-50/50 active:bg-teal-50"
+                      >
+                        <div className="flex min-w-0 flex-1 items-center gap-3">
+                          <span className="flex h-9 w-11 shrink-0 items-center justify-center rounded-xl bg-teal-50 text-xs font-semibold text-teal-800">
+                            {row.code}
+                          </span>
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-normal text-slate-800">{row.name}</p>
+                            <p className={`text-[11px] font-medium tabular-nums ${statusColor}`}>
+                              {statusText}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-3">
+                          <span className="w-20 text-right text-sm font-semibold text-slate-700 tabular-nums">
+                            {row.quota}
+                          </span>
+                          <span className={`w-20 text-right text-sm font-bold tabular-nums ${selectedColor}`}>
+                            {row.selectedCount}
+                          </span>
+                          <ChevronRight className="h-4 w-4 text-slate-400" />
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex items-center justify-between gap-3 border-t border-slate-200 bg-slate-50/90 px-4 py-3">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-bold text-slate-900">
+                      Total ({itemQuotaOverview.hasExplicitQuotas ? 'Kuota Proposal Diatur' : 'Kuota Otomatis'})
+                    </p>
+                    <p className="text-[11px] text-slate-500 tabular-nums">
+                      {!itemQuotaOverview.hasExplicitQuotas
+                        ? itemQuotaOverview.untaggedEmptySlots > 0
+                          ? `${itemQuotaOverview.untaggedEmptySlots} baris kosong belum bertag item`
+                          : 'Dihitung dari KPM + baris kosong bertag item'
+                        : itemQuotaOverview.totalQuota === kpmCounts.quota
+                          ? `Sesuai kuota proposal (${kpmCounts.quota} KPM)`
+                          : `Target proposal ${kpmCounts.quota} KPM (selisih ${
+                              itemQuotaOverview.totalQuota - kpmCounts.quota > 0 ? '+' : ''
+                            }${itemQuotaOverview.totalQuota - kpmCounts.quota})`}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-3 tabular-nums">
+                    <span className="w-20 text-right text-sm font-bold text-slate-900">
+                      {itemQuotaOverview.totalQuota}
+                    </span>
+                    <span className="w-20 text-right text-sm font-bold text-teal-800">
+                      {itemQuotaOverview.totalSelected}
+                    </span>
+                    <span className="w-4" aria-hidden="true" />
+                  </div>
+                </div>
               </div>
             )
           )}
@@ -4702,7 +4974,9 @@ export function ProposalDetailView({
                 <div className="px-6 py-12 text-center">
                   <Users className="mx-auto h-8 w-8 text-slate-300" />
                   <p className="mt-2 text-xs font-semibold text-slate-700">
-                    Tidak ada KPM yang cocok dengan pencarian.
+                    {drillQuery.trim()
+                      ? 'Tidak ada KPM yang cocok dengan pencarian.'
+                      : 'Belum ada KPM terdaftar untuk item ini.'}
                   </p>
                 </div>
               ) : (
@@ -6038,6 +6312,176 @@ export function ProposalDetailView({
             : undefined
         }
       />
+
+      {/* Modal Atur Kuota Item Proposal */}
+      {isItemQuotaModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60 p-0 backdrop-blur-[2px] sm:items-center sm:p-4"
+          onClick={() => setIsItemQuotaModalOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Atur Kuota Item Proposal"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl border border-slate-200 bg-white shadow-2xl sm:rounded-3xl"
+          >
+            <div className="mx-auto mt-2.5 h-1.5 w-10 rounded-full bg-slate-300 sm:hidden" />
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 px-5 py-4">
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-teal-700">
+                  Kuota Item Proposal · Tahun {proposal.tahun}
+                </p>
+                <h3 className="mt-0.5 truncate text-base font-bold text-slate-900">
+                  {proposal.namaProposal}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsItemQuotaModalOpen(false)}
+                aria-label="Tutup pengaturan kuota item"
+                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/80 px-5 py-3 text-xs tabular-nums">
+              <div className="flex items-center gap-3">
+                <span>
+                  Total Kuota:{' '}
+                  <strong
+                    className={
+                      itemQuotaDraftTotal === kpmCounts.quota
+                        ? 'text-teal-700'
+                        : itemQuotaDraftTotal > kpmCounts.quota
+                          ? 'text-rose-700'
+                          : 'text-slate-900'
+                    }
+                  >
+                    {itemQuotaDraftTotal}
+                  </strong>
+                  <span className="text-slate-500"> / {kpmCounts.quota} KPM</span>
+                </span>
+                <span className="text-slate-300">|</span>
+                <span className="text-slate-600">
+                  Pilihan KPM: <strong className="text-slate-900">{itemQuotaOverview.totalSelected}</strong>
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const synced: Record<string, string> = {};
+                  for (const entry of itemQuotaOverview.editableItems) {
+                    const count = entry.selectedCount + entry.emptySlotCount;
+                    synced[entry.code] = count > 0 ? String(count) : '';
+                  }
+                  setItemQuotaDraft(synced);
+                }}
+                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-teal-300 hover:bg-teal-50 hover:text-teal-800"
+              >
+                Samakan dengan KPM + Slot
+              </button>
+            </div>
+
+            <div className="flex-1 divide-y divide-slate-100 overflow-y-auto px-5 py-2">
+              {itemQuotaOverview.editableItems.length === 0 ? (
+                <p className="py-8 text-center text-xs text-slate-400">
+                  Belum ada master item untuk tahun {proposal.tahun}.
+                </p>
+              ) : (
+                itemQuotaOverview.editableItems.map((entry) => {
+                  const rawVal = itemQuotaDraft[entry.code] ?? '';
+                  const draftNum = Number.parseInt(rawVal, 10) || 0;
+                  const diff = entry.selectedCount - draftNum;
+                  return (
+                    <div
+                      key={entry.code}
+                      className="flex items-center justify-between gap-3 py-2.5"
+                    >
+                      <div className="flex min-w-0 flex-1 items-center gap-3">
+                        <span className="flex h-9 w-11 shrink-0 items-center justify-center rounded-xl bg-teal-50 text-xs font-semibold text-teal-800">
+                          {entry.code}
+                        </span>
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-medium text-slate-800">
+                            {entry.name}
+                          </p>
+                          <p className="text-[11px] text-slate-500 tabular-nums">
+                            Pilihan KPM: <strong className="text-slate-700">{entry.selectedCount}</strong>
+                            {entry.emptySlotCount > 0 && ` · Baris kosong: ${entry.emptySlotCount}`}
+                            {draftNum > 0 && diff !== 0 && (
+                              <span
+                                className={
+                                  diff < 0
+                                    ? ' ml-1.5 font-medium text-amber-700'
+                                    : ' ml-1.5 font-medium text-rose-600'
+                                }
+                              >
+                                ({diff < 0 ? `kurang ${Math.abs(diff)}` : `+${diff}`})
+                              </span>
+                            )}
+                          </p>
+                        </div>
+                      </div>
+                      <input
+                        type="number"
+                        min={0}
+                        inputMode="numeric"
+                        aria-label={`Kuota ${entry.name}`}
+                        value={rawVal}
+                        placeholder="0"
+                        onChange={(e) => {
+                          const cleaned = e.target.value.replace(/[^\d]/g, '');
+                          setItemQuotaDraft((prev) => ({
+                            ...prev,
+                            [entry.code]: cleaned,
+                          }));
+                        }}
+                        className="h-10 w-24 shrink-0 rounded-xl border border-slate-200 bg-white px-3 text-right text-sm font-semibold text-slate-900 tabular-nums placeholder:text-slate-300 focus:border-teal-600 focus:outline-none"
+                      />
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/70 px-5 py-3.5">
+              {itemQuotaOverview.hasExplicitQuotas ? (
+                <button
+                  type="button"
+                  onClick={handleResetItemQuotas}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>Reset Otomatis</span>
+                </button>
+              ) : (
+                <span className="text-[11px] text-slate-500">
+                  Kosongkan nilai untuk tidak memakai kuota item tersebut.
+                </span>
+              )}
+              <div className="ml-auto flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsItemQuotaModalOpen(false)}
+                  className="inline-flex min-h-[40px] items-center justify-center rounded-xl border border-slate-200 bg-white px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveItemQuotas}
+                  className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-teal-700 px-4 text-xs font-bold text-white hover:bg-teal-800"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                  <span>Simpan Kuota</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

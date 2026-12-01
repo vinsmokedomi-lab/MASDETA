@@ -11857,6 +11857,16 @@ export default function App() {
 
     persistProposalSlotMap(nextSlotMap, nextRecords);
     persistReconcileSnapshots(nextSnapshots);
+    const bastItemQuotas: Record<string, number> = {};
+    for (const ic of params.result.itemComparisons) {
+      const code = (ic.kodeItem || '').trim().toUpperCase();
+      if (code && code !== 'LAINNYA' && ic.kuotaBast > 0) {
+        bastItemQuotas[code] = ic.kuotaBast;
+      }
+    }
+    if (Object.keys(bastItemQuotas).length > 0) {
+      handleSaveProposalReportMeta(prop.id, { itemQuotas: bastItemQuotas });
+    }
     setKpmAuditLogs(nextAuditLogs);
     setProposalHistory(nextHistory);
     setRecords(nextRecords);

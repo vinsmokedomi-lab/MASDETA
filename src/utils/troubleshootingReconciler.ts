@@ -8,6 +8,8 @@ import {
 import {
   formatAlamatLengkap,
   getAbsenSeq,
+  getItemHierarchyRank,
+  getItemsForYear,
   getKpmSlotNumberInProposal,
   resolveProposalSlotStateForGroup,
 } from './imageProcessor';
@@ -117,12 +119,19 @@ export function getTroubleshootingItemBadgeClass(code: string): string {
   );
 }
 
-export function getTroubleshootingItemName(code: string, catalog: ItemBantuan[] = []): string {
+export function getTroubleshootingItemName(
+  code: string,
+  catalog: ItemBantuan[] = [],
+  tahun = ''
+): string {
   const upper = code.trim().toUpperCase();
+  const scopedCatalog = tahun ? getItemsForYear(catalog, tahun) : catalog;
+  const found =
+    scopedCatalog.find((it) => it.code.trim().toUpperCase() === upper) ??
+    catalog.find((it) => it.code.trim().toUpperCase() === upper);
   if (TROUBLESHOOTING_ITEM_META[upper]) {
     return TROUBLESHOOTING_ITEM_META[upper].name;
   }
-  const found = catalog.find((it) => it.code.trim().toUpperCase() === upper);
   return found?.name || upper || '-';
 }
 
@@ -133,145 +142,328 @@ function normalizeTextUpper(value: string): string {
     .trim();
 }
 
+function detectYearFromText(text: string): string {
+  const m = (text || '').match(/\b(20\d{2})\b/);
+  return m ? m[1] : '';
+}
+
+function expandSubItemMatchTokens(rawSubItem: string): string[] {
+  const cleaned = normalizeTextUpper(rawSubItem)
+    .replace(/\(.*?\)/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return [];
+  const tokens = new Set<string>([cleaned]);
+  const ampParts = cleaned.split(/\s*(?:&|\/|,|\bDAN\b)\s*/).map((s) => s.trim());
+  for (const part of ampParts) {
+    if (part.length >= 4 && !/^(UNIT|SET|PAKET|BUAH|PCS)$/i.test(part)) {
+      tokens.add(part);
+    }
+  }
+  return Array.from(tokens);
+}
+
+const BAST_SUBITEM_SCORING_RULES: {
+  code: string;
+  strongKeywords: string[];
+  mediumKeywords?: string[];
+  weakKeywords?: string[];
+  excludeIfContains?: string[];
+}[] = [
+  {
+    code: 'OV',
+    strongKeywords: ['OVEN GAS', 'OVEN', 'MIXER', 'MIKSER', 'TEFLON KUE', 'TEFLON', 'LOYANG'],
+  },
+  {
+    code: 'KPR',
+    strongKeywords: [
+      'SELANG GAS',
+      'REGULATOR',
+      'KOMPOR GAS',
+      'DISPENSER',
+      'RICE COOKER',
+      'MAGIC COM',
+      'MAGICCOM',
+      'PENANAK NASI',
+    ],
+    excludeIfContains: ['KOMPOR 1000', 'KOMPOR SERIBU', 'MATA SERIBU', '1000 MATA'],
+  },
+  {
+    code: 'JHT',
+    strongKeywords: ['MESIN JAHIT', 'OBRAS'],
+    mediumKeywords: ['JAHIT'],
+  },
+  {
+    code: 'CMT',
+    strongKeywords: [
+      'MESIN CUCI KENDARAAN',
+      'MESIN CUCI MOTOR',
+      'CUCI KENDARAAN',
+      'CUCI MOTOR',
+      'JET CLEANER',
+      'DOORSMEER',
+      'STEAM MOTOR',
+      'STEAM MOBIL',
+    ],
+    mediumKeywords: ['STEAM', 'KOMPRESOR'],
+  },
+  {
+    code: 'MC',
+    strongKeywords: ['KERANJANG PAKAIAN', 'KERANJANG'],
+    mediumKeywords: ['MESIN CUCI'],
+    excludeIfContains: [
+      'CUCI KENDARAAN',
+      'CUCI MOTOR',
+      'KENDARAAN',
+      'MOTOR',
+      'STEAM',
+      'DOORSMEER',
+      'JET CLEANER',
+    ],
+  },
+  {
+    code: 'TKG',
+    strongKeywords: [
+      'MESIN POTONG PAPAN',
+      'POTONG PAPAN',
+      'MESIN GERINDA',
+      'GERINDA KAYU',
+      'GERINDA',
+      'MESIN SERUT KAYU',
+      'SERUT KAYU',
+      'MESIN AMPLAS',
+      'AMPLAS',
+      'MESIN BOR',
+      'BOR LISTRIK',
+      'CIRCULAR SAW',
+      'JIGSAW',
+      'KETAM',
+      'PERALATAN TUKANG',
+    ],
+    excludeIfContains: ['RUMPUT', 'CHAINSAW', 'SENSAW', 'SEMPROT'],
+  },
+  {
+    code: 'ES',
+    strongKeywords: [
+      'ALAT CUP ES',
+      'CUP ES',
+      'CUP SEALER',
+      'ALAT SERUT ES',
+      'SERUT ES',
+      'TERMOS ES',
+      'COOLER BOX',
+      'PERALATAN ES',
+    ],
+    excludeIfContains: ['LEMARI ES'],
+  },
+  {
+    code: 'TBS',
+    strongKeywords: [
+      'MESIN POTONG RUMPUT',
+      'POTONG RUMPUT',
+      'BABAT RUMPUT',
+      'MINI CHAINSAW',
+      'CHAINSAW',
+      'SENSAW',
+      'ALAT SEMPROT',
+      'SPRAYER',
+      'PERALATAN TEBAS',
+    ],
+    excludeIfContains: ['PAPAN', 'GERINDA', 'SERUT', 'AMPLAS', 'BOR'],
+  },
+  {
+    code: 'MSK',
+    strongKeywords: [
+      'KOMPOR 1000',
+      'KOMPOR SERIBU',
+      'MATA SERIBU',
+      '1000 MATA',
+      'PANCI 30',
+      'PANCI 28',
+      'PANCI 26',
+      'PANCI 24',
+      'PANCI',
+      'TEKO SIUL',
+      'SET PANCI',
+      'DANDANG',
+      'WAJAN',
+      'KUALI',
+      'TERMOS NASI',
+      'PERALATAN MASAK',
+    ],
+    mediumKeywords: ['TEKO'],
+    excludeIfContains: ['TERMOS ES', 'KOMPOR GAS'],
+  },
+  {
+    code: 'TND',
+    strongKeywords: ['TENDA LIPAT', 'TENDA', 'KURSI PLASTIK', 'KURSI', 'TEROP'],
+  },
+  {
+    code: 'LE',
+    strongKeywords: ['LEMARI ES', 'KULKAS', 'FREEZER', 'SHOWCASE'],
+  },
+];
+
 /**
  * Memetakan rincian daftar barang BAST pada satu slot penerima ke kode item standar MASDETA (Aturan 1).
- * Menggunakan gabungan spasi (`spaceJoined`) agar kata yang terpecah baris/span di PDF
- * (mis. ["Mesin", "Jahit"] atau ["Kompor", "Gas"]) tetap terdeteksi akurat dan tidak jatuh ke LAINNYA.
+ * Menggunakan sistem skoring seluruh sub-item BAST terhadap katalog item tahun terkait + aturan sinonim,
+ * sehingga sub-item bersama (seperti BLENDER / TERMOS) tidak mengalahkan sub-item pembeda paket sebenarnya.
  */
 export function mapBastBarangToItemCode(
   barangList: string[],
-  catalog: ItemBantuan[] = []
+  catalog: ItemBantuan[] = [],
+  tahun = ''
 ): string {
   const normalizedItems = barangList.map((b) => normalizeTextUpper(b)).filter(Boolean);
   if (normalizedItems.length === 0) return 'LAINNYA';
 
-  const joined = normalizedItems.join(' | ');
   const spaceJoined = normalizedItems.join(' ').replace(/[-_/]+/g, ' ').replace(/\s+/g, ' ').trim();
-  const has = (kw: string): boolean => joined.includes(kw) || spaceJoined.includes(kw);
+  const has = (kw: string): boolean => {
+    const cleanKw = kw.replace(/[-_/]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!cleanKw) return false;
+    return spaceJoined.includes(cleanKw);
+  };
+  // Peta pengecualian per kode item (berlaku baik untuk katalog dinamis maupun aturan sinonim)
+  const excludeByCode = new Map<string, string[]>();
+  for (const rule of BAST_SUBITEM_SCORING_RULES) {
+    if (rule.excludeIfContains?.length) {
+      excludeByCode.set(rule.code, rule.excludeIfContains);
+    }
+  }
+  const isLineAllowedForCode = (line: string, code: string): boolean => {
+    const cleanLine = line.replace(/[-_/]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const excludes = excludeByCode.get(code);
+    if (excludes && excludes.some((ex) => cleanLine.includes(ex))) {
+      return false;
+    }
+    return true;
+  };
+  const countMatchesForCode = (kw: string, code: string): number =>
+    normalizedItems.filter((line) => {
+      if (!isLineAllowedForCode(line, code)) return false;
+      const cleanLine = line.replace(/[-_/]+/g, ' ').replace(/\s+/g, ' ').trim();
+      return cleanLine.includes(kw);
+    }).length;
+  const hasExactLineForCode = (kw: string, code: string): boolean =>
+    normalizedItems.some((line) => {
+      if (!isLineAllowedForCode(line, code)) return false;
+      return line.replace(/[-_/]+/g, ' ').replace(/\s+/g, ' ').trim() === kw;
+    });
 
-  if (
-    has('OVEN GAS') ||
-    has('OVEN') ||
-    has('MIXER') ||
-    has('MIKSER') ||
-    has('TEFLON') ||
-    has('LOYANG')
-  ) {
-    return 'OV';
-  }
-  if (
-    has('SELANG GAS') ||
-    has('REGULATOR') ||
-    has('KOMPOR GAS') ||
-    has('DISPENSER') ||
-    has('RICE COOKER') ||
-    has('MAGIC COM') ||
-    has('MAGICCOM') ||
-    has('PENANAK NASI')
-  ) {
-    return 'KPR';
-  }
-  if (has('MESIN JAHIT') || has('JAHIT') || has('OBRAS')) {
-    return 'JHT';
-  }
-  if (
-    has('CUCI KENDARAAN') ||
-    has('CUCI MOTOR') ||
-    has('JET CLEANER') ||
-    has('DOORSMEER') ||
-    has('STEAM') ||
-    has('KOMPRESOR')
-  ) {
-    return 'CMT';
-  }
-  if (
-    has('KERANJANG') ||
-    (has('MESIN CUCI') && !has('KENDARAAN') && !has('MOTOR'))
-  ) {
-    return 'MC';
-  }
-  if (
-    has('POTONG PAPAN') ||
-    has('GERINDA') ||
-    has('SERUT KAYU') ||
-    has('AMPLAS') ||
-    has('MESIN BOR') ||
-    has('BOR LISTRIK') ||
-    has('CIRCULAR SAW') ||
-    has('JIGSAW') ||
-    has('KETAM') ||
-    has('PERALATAN TUKANG')
-  ) {
-    return 'TKG';
-  }
-  if (
-    has('CUP ES') ||
-    has('CUP SEALER') ||
-    has('SERUT ES') ||
-    has('TERMOS ES') ||
-    has('COOLER BOX') ||
-    has('PERALATAN ES')
-  ) {
-    return 'ES';
-  }
-  if (
-    has('POTONG RUMPUT') ||
-    has('BABAT RUMPUT') ||
-    has('CHAINSAW') ||
-    has('SENSAW') ||
-    has('ALAT SEMPROT') ||
-    has('SPRAYER') ||
-    has('PERALATAN TEBAS')
-  ) {
-    return 'TBS';
-  }
-  if (
-    has('KOMPOR 1000') ||
-    has('KOMPOR SERIBU') ||
-    has('MATA SERIBU') ||
-    has('PANCI') ||
-    has('TEKO SIUL') ||
-    has('DANDANG') ||
-    has('WAJAN') ||
-    has('KUALI') ||
-    has('TERMOS NASI') ||
-    has('PERALATAN MASAK')
-  ) {
-    return 'MSK';
-  }
-  if (has('TENDA') || has('KURSI') || has('TEROP')) {
-    return 'TND';
-  }
-  if (has('LEMARI ES') || has('KULKAS') || has('FREEZER') || has('SHOWCASE')) {
-    return 'LE';
-  }
+  const yearCatalog = tahun ? getItemsForYear(catalog, tahun) : getItemsForYear(catalog, 'all');
+  const activeCatalog = yearCatalog.length > 0 ? yearCatalog : catalog;
+  const catalogCodes = new Set(
+    activeCatalog.map((it) => normalizeTextUpper(it.code)).filter(Boolean)
+  );
 
-  // Fallback lunak untuk nama barang tunggal yang terpotong kata lanjutannya
-  if (has('TERMOS') && !has('ES')) return 'MSK';
-  if (has('KOMPOR') && !has('1000') && !has('SERIBU')) return 'KPR';
-  if (has('BLENDER')) return 'KPR';
+  const scores = new Map<string, number>();
+  const addScore = (code: string, delta: number) => {
+    if (!code || delta <= 0) return;
+    scores.set(code, (scores.get(code) ?? 0) + delta);
+  };
 
-  // Fallback dinamis terhadap katalog ItemBantuan aktif
-  if (catalog.length > 0) {
-    for (const item of catalog) {
+  // 1) Skoring dinamis langsung dari sub-item katalog tahun terkait (Item & Sub-Item MASDETA)
+  if (activeCatalog.length > 0) {
+    const tokenItemFrequency = new Map<string, number>();
+    const itemTokensMap = new Map<string, string[]>();
+    for (const item of activeCatalog) {
+      const code = normalizeTextUpper(item.code);
+      if (!code) continue;
+      const tokens = new Set<string>();
+      if (Array.isArray(item.subItems)) {
+        for (const sub of item.subItems) {
+          for (const tok of expandSubItemMatchTokens(sub)) {
+            tokens.add(tok);
+          }
+        }
+      }
+      const tokenList = Array.from(tokens);
+      itemTokensMap.set(code, tokenList);
+      for (const tok of tokenList) {
+        tokenItemFrequency.set(tok, (tokenItemFrequency.get(tok) ?? 0) + 1);
+      }
+    }
+
+    for (const item of activeCatalog) {
       const code = normalizeTextUpper(item.code);
       if (!code) continue;
       const itemName = normalizeTextUpper(item.name);
-      if (itemName && itemName.length >= 4 && spaceJoined.includes(itemName)) {
-        return code;
+      if (itemName && itemName.length >= 4 && countMatchesForCode(itemName, code) > 0) {
+        addScore(code, hasExactLineForCode(itemName, code) ? 14 : 8);
       }
-      if (Array.isArray(item.subItems)) {
-        for (const sub of item.subItems) {
-          const cleanSub = normalizeTextUpper(sub).replace(/\(.*?\)/g, '').trim();
-          if (cleanSub.length >= 4 && cleanSub !== 'BLENDER' && spaceJoined.includes(cleanSub)) {
-            return code;
-          }
+      const tokens = itemTokensMap.get(code) || [];
+      for (const tok of tokens) {
+        const hits = countMatchesForCode(tok, code);
+        if (hits > 0) {
+          const freq = tokenItemFrequency.get(tok) ?? 1;
+          const exactBonus = hasExactLineForCode(tok, code) ? 4 : 0;
+          const weight = freq === 1 ? 10 : 1;
+          addScore(code, (weight + exactBonus) * hits);
         }
       }
     }
   }
 
-  return 'LAINNYA';
+  // 2) Skoring aturan sinonim resmi Dinsos BAST (memetakan istilah BAST seperti KOMPOR 1000, PANCI 30 CM, MESIN CUCI KENDARAAN)
+  for (const rule of BAST_SUBITEM_SCORING_RULES) {
+    // Jika katalog tahun terkait tersedia dan LE tidak terdaftar di tahun tersebut (mis. tahun 2026), jangan masukkan LE
+    if (catalogCodes.size > 0 && rule.code === 'LE' && !catalogCodes.has('LE')) {
+      continue;
+    }
+    for (const kw of rule.strongKeywords) {
+      const hits = countMatchesForCode(kw, rule.code);
+      if (hits > 0) {
+        const exactBonus = hasExactLineForCode(kw, rule.code) ? 4 : 0;
+        addScore(rule.code, (10 + exactBonus) * hits);
+      }
+    }
+    if (rule.mediumKeywords) {
+      for (const kw of rule.mediumKeywords) {
+        const hits = countMatchesForCode(kw, rule.code);
+        if (hits > 0) {
+          addScore(rule.code, 6 * hits);
+        }
+      }
+    }
+  }
+
+  // 3) Sub-item bersama sebagai penentu lunak hanya bila tidak ada keyword spesifik
+  if (has('TERMOS') && !has('TERMOS ES')) addScore('MSK', 2);
+  if (has('KOMPOR') && !has('1000') && !has('SERIBU')) addScore('KPR', 2);
+  if (has('BLENDER')) {
+    for (const blenderOwner of ['OV', 'KPR', 'ES', 'MSK']) {
+      if (catalogCodes.size === 0 || catalogCodes.has(blenderOwner)) {
+        addScore(blenderOwner, 1);
+      }
+    }
+  }
+
+  if (scores.size === 0) {
+    return 'LAINNYA';
+  }
+
+  // Pilih skor tertinggi; bila seri, utamakan kode yang ada di katalog tahun terkait lalu urutan hirarki item tahun terkait
+  let bestCode = 'LAINNYA';
+  let bestScore = -1;
+  let bestInYear = false;
+  let bestRank = 99999;
+
+  for (const [code, score] of scores.entries()) {
+    const inYear = catalogCodes.size === 0 || catalogCodes.has(code);
+    const rank = getItemHierarchyRank(code, tahun, catalog);
+    if (
+      score > bestScore ||
+      (score === bestScore && inYear && !bestInYear) ||
+      (score === bestScore && inYear === bestInYear && rank < bestRank)
+    ) {
+      bestCode = code;
+      bestScore = score;
+      bestInYear = inYear;
+      bestRank = rank;
+    }
+  }
+
+  return bestCode;
 }
 
 function normalizeStrictName(name: string): string {
@@ -605,57 +797,96 @@ export function getProposalRowKey(row: ProposalExtractedRow, index: number): str
   return `pdf:${index}:${cleanNo}:${cleanItem}:${alpha}`;
 }
 
+function isAmbiguousSingleBastFragment(barangList: string[], detectedCode: string): boolean {
+  if (detectedCode === 'LAINNYA' && barangList.length === 0) return true;
+  if (barangList.length !== 1) return false;
+  const single = normalizeTextUpper(barangList[0]).replace(/[-_/]+/g, ' ').trim();
+  return single === 'BLENDER' || single === 'TERMOS' || single === 'KOMPOR';
+}
+
+function isCompatibleAmbiguousNeighbor(barangList: string[], neighborCode: string): boolean {
+  if (barangList.length === 0) return true;
+  const single = normalizeTextUpper(barangList[0]).replace(/[-_/]+/g, ' ').trim();
+  if (single === 'BLENDER') {
+    return neighborCode === 'OV' || neighborCode === 'KPR' || neighborCode === 'ES' || neighborCode === 'MSK';
+  }
+  if (single === 'TERMOS') {
+    return neighborCode === 'ES' || neighborCode === 'MSK';
+  }
+  if (single === 'KOMPOR') {
+    return neighborCode === 'KPR' || neighborCode === 'MSK';
+  }
+  return false;
+}
+
+type BastMatchPass = 'nik' | 'exact_same_item' | 'exact_any' | 'fuzzy';
+
 function findMatchingBastSlot(
   propRow: CleanProposalRow,
   bastSlots: IndexedBastSlot[],
-  preferredIndexMap: Map<IndexedBastSlot, boolean>
+  preferredIndexMap: Map<IndexedBastSlot, boolean>,
+  pass: BastMatchPass
 ): IndexedBastSlot | null {
+  const unusedSlots = bastSlots.filter((s) => !preferredIndexMap.get(s));
+  if (unusedSlots.length === 0) return null;
+
   const strictProp = normalizeStrictName(propRow.nama);
   const alphaProp = normalizeAlphaName(propRow.nama);
   if (!alphaProp) return null;
 
+  const propItem = (propRow.item || '').trim().toUpperCase();
   const propNoNum = Number(String(propRow.no || '').replace(/\D/g, '')) || 0;
   const pickBest = (candidates: IndexedBastSlot[]): IndexedBastSlot | null => {
     if (candidates.length === 0) return null;
     if (candidates.length === 1) return candidates[0];
     return [...candidates].sort((a, b) => {
-      const aUsed = preferredIndexMap.get(a) ? 1 : 0;
-      const bUsed = preferredIndexMap.get(b) ? 1 : 0;
-      if (aUsed !== bUsed) return aUsed - bUsed;
+      const aItemRank = a.itemCode === propItem ? 0 : 1;
+      const bItemRank = b.itemCode === propItem ? 0 : 1;
+      if (aItemRank !== bItemRank) return aItemRank - bItemRank;
       return Math.abs(a.bastNo - propNoNum) - Math.abs(b.bastNo - propNoNum);
     })[0];
   };
 
-  // 0. Prioritas tertinggi: kecocokan eksak NIK 16 digit (mengatasi perbedaan ejaan/singkatan nama di BAST Dinas)
-  const cleanPropNik = (propRow.nik || '').replace(/\D/g, '');
-  if (cleanPropNik.length === 16) {
-    const nikMatches = bastSlots.filter(
+  if (pass === 'nik') {
+    const cleanPropNik = (propRow.nik || '').replace(/\D/g, '');
+    if (cleanPropNik.length !== 16) return null;
+    const nikMatches = unusedSlots.filter(
       (s) => s.nik.replace(/\D/g, '') === cleanPropNik
     );
-    if (nikMatches.length > 0) return pickBest(nikMatches);
+    return pickBest(nikMatches);
   }
 
-  const strictMatches = bastSlots.filter((s) => s.strictName === strictProp);
-  if (strictMatches.length > 0) return pickBest(strictMatches);
+  if (pass === 'exact_same_item' || pass === 'exact_any') {
+    const pool =
+      pass === 'exact_same_item'
+        ? unusedSlots.filter((s) => s.itemCode === propItem)
+        : unusedSlots;
+    const strictMatches = pool.filter((s) => s.strictName === strictProp);
+    if (strictMatches.length > 0) return pickBest(strictMatches);
+    const alphaMatches = pool.filter((s) => s.alphaName === alphaProp);
+    if (alphaMatches.length > 0) return pickBest(alphaMatches);
+    return null;
+  }
 
-  const alphaMatches = bastSlots.filter((s) => s.alphaName === alphaProp);
-  if (alphaMatches.length > 0) return pickBest(alphaMatches);
-
+  // Pass fuzzy: hanya untuk sisa KPM yang belum cocok persis
   if (alphaProp.length >= 6) {
     let bestCandidate: IndexedBastSlot | null = null;
     let bestDist = Infinity;
+    let bestItemMismatchRank = 2;
     let tie = false;
 
-    for (const s of bastSlots) {
+    for (const s of unusedSlots) {
       if (Math.abs(s.alphaName.length - alphaProp.length) > 2) continue;
       const dist = levenshteinDistance(alphaProp, s.alphaName);
       const maxAllowed = alphaProp.length >= 10 ? 2 : 1;
       if (dist <= maxAllowed) {
-        if (dist < bestDist) {
+        const itemRank = s.itemCode === propItem ? 0 : 1;
+        if (dist < bestDist || (dist === bestDist && itemRank < bestItemMismatchRank)) {
           bestDist = dist;
+          bestItemMismatchRank = itemRank;
           bestCandidate = s;
           tie = false;
-        } else if (dist === bestDist) {
+        } else if (dist === bestDist && itemRank === bestItemMismatchRank) {
           tie = true;
         }
       }
@@ -663,6 +894,26 @@ function findMatchingBastSlot(
 
     if (bestCandidate && !tie) {
       return bestCandidate;
+    }
+
+    // Fallback kemiripan token tinggi (>= 88) bila tidak ada kemiripan ambigu
+    const highSimCandidates = unusedSlots
+      .map((s) => ({
+        slot: s,
+        score: computeNameSimilarityScore(propRow.nama, s.nama),
+      }))
+      .filter((x) => x.score >= 88)
+      .sort((a, b) => {
+        if (b.score !== a.score) return b.score - a.score;
+        const aItem = a.slot.itemCode === propItem ? 0 : 1;
+        const bItem = b.slot.itemCode === propItem ? 0 : 1;
+        return aItem - bItem;
+      });
+    if (
+      highSimCandidates.length === 1 ||
+      (highSimCandidates.length > 1 && highSimCandidates[0].score > highSimCandidates[1].score)
+    ) {
+      return highSimCandidates[0].slot;
     }
   }
 
@@ -752,6 +1003,7 @@ export function reconcileProposalWithBast(params: {
   bastTitle: string;
   proposalSourceType: 'pdf' | 'database';
   catalog?: ItemBantuan[];
+  tahun?: string;
   overrides?: TroubleshootingManualOverrides;
 }): TroubleshootingReconcileResult {
   const {
@@ -761,8 +1013,14 @@ export function reconcileProposalWithBast(params: {
     bastTitle,
     proposalSourceType,
     catalog = [],
+    tahun: explicitTahun,
     overrides,
   } = params;
+
+  const targetYear =
+    (explicitTahun || '').trim() ||
+    detectYearFromText(proposalTitle) ||
+    detectYearFromText(bastTitle);
 
   const placementStrategy: SlotPlacementStrategy =
     overrides?.placementStrategy || 'proposal_order';
@@ -777,7 +1035,7 @@ export function reconcileProposalWithBast(params: {
     const bastNo = Number(row.no);
     const manualCode = (bastItemOverrides[bastNo] || '').trim().toUpperCase();
     const cleanedBarangList = (row.barangList || []).map((b) => b.trim()).filter(Boolean);
-    const detectedCode = mapBastBarangToItemCode(cleanedBarangList, catalog);
+    const detectedCode = mapBastBarangToItemCode(cleanedBarangList, catalog, targetYear);
     return {
       bastNo,
       itemCode: manualCode || detectedCode,
@@ -790,18 +1048,23 @@ export function reconcileProposalWithBast(params: {
     };
   });
 
-  // Jika ada slot BAST dengan barangList kosong (akibat sel kosong / terpotong di PDF) yang diapit oleh
-  // dua baris beritem sama persis (mis. KPR - kosong - KPR), otomatis warisi kode item tetangganya.
+  // Jika ada slot BAST dengan barangList kosong ATAU fragmen tunggal ambigu (mis. hanya "BLENDER"/"TERMOS"/"KOMPOR")
+  // yang diapit oleh dua baris beritem sama persis dan kompatibel (mis. MSK - BLENDER - MSK), warisi kode item tetangganya.
   for (let i = 0; i < indexedBastSlots.length; i += 1) {
     const slot = indexedBastSlots[i];
     if (
-      slot.itemCode === 'LAINNYA' &&
-      slot.barangList.length === 0 &&
-      !bastItemOverrides[slot.bastNo]
+      !bastItemOverrides[slot.bastNo] &&
+      isAmbiguousSingleBastFragment(slot.barangList, slot.itemCode)
     ) {
       const prevCode = i > 0 ? indexedBastSlots[i - 1].itemCode : null;
       const nextCode = i < indexedBastSlots.length - 1 ? indexedBastSlots[i + 1].itemCode : null;
-      if (prevCode && nextCode && prevCode === nextCode && prevCode !== 'LAINNYA') {
+      if (
+        prevCode &&
+        nextCode &&
+        prevCode === nextCode &&
+        prevCode !== 'LAINNYA' &&
+        isCompatibleAmbiguousNeighbor(slot.barangList, prevCode)
+      ) {
         slot.itemCode = prevCode;
       }
     }
@@ -974,7 +1237,7 @@ export function reconcileProposalWithBast(params: {
     if (segs.length <= 1) continue;
 
     anomalyItemSet.add(code);
-    const itemName = getTroubleshootingItemName(code, catalog);
+    const itemName = getTroubleshootingItemName(code, catalog, targetYear);
     const primarySeg = segs.find((s) => s.isPrimary) || segs[0];
     const straySegs = segs.filter((s) => !s.isPrimary);
 
@@ -1122,20 +1385,36 @@ export function reconcileProposalWithBast(params: {
     }
   }
 
-  // 2) Auto-match sisa KPM Proposal ke slot BAST
+  // 2) Auto-match sisa KPM Proposal ke slot BAST secara bertahap agar pencocokan eksak 1-lawan-1 lebih prioritas
+  const matchPasses: BastMatchPass[] = ['nik', 'exact_same_item', 'exact_any', 'fuzzy'];
+  for (const pass of matchPasses) {
+    for (const row of cleanProposalRows) {
+      if (matchedBastByPropRow.has(row)) continue;
+      const match = findMatchingBastSlot(row, indexedBastSlots, usedBastSlotMap, pass);
+      if (match) {
+        matchedBastByPropRow.set(row, match);
+        usedBastSlotMap.set(match, true);
+      }
+    }
+  }
   for (const row of cleanProposalRows) {
-    if (matchedBastByPropRow.has(row)) continue;
-    const match = findMatchingBastSlot(row, indexedBastSlots, usedBastSlotMap);
-    matchedBastByPropRow.set(row, match);
-    if (match) {
-      usedBastSlotMap.set(match, true);
+    if (!matchedBastByPropRow.has(row)) {
+      matchedBastByPropRow.set(row, null);
     }
   }
 
   // Tentukan KPM yang MASUK vs DIKELUARKAN per kode item (mendukung pilihan manual admin!)
+  // Urutkan kode item mengikuti hirarki resmi item pada tahun terkait (getItemHierarchyRank)
   const orderedItemCodes = Array.from(
     new Set([...bastBlocks.map((b) => b.itemCode), ...proposalItemOrder])
-  );
+  ).sort((a, b) => {
+    if (a === 'LAINNYA' && b !== 'LAINNYA') return 1;
+    if (b === 'LAINNYA' && a !== 'LAINNYA') return -1;
+    const rankA = getItemHierarchyRank(a, targetYear, catalog);
+    const rankB = getItemHierarchyRank(b, targetYear, catalog);
+    if (rankA !== rankB) return rankA - rankB;
+    return a.localeCompare(b, 'id');
+  });
 
   const includedQueueByItem = new Map<string, CleanProposalRow[]>();
   const excludedQueueByItem = new Map<string, CleanProposalRow[]>();
@@ -1189,7 +1468,7 @@ export function reconcileProposalWithBast(params: {
 
     overQuotaGroups.push({
       kodeItem: code,
-      namaItem: getTroubleshootingItemName(code, catalog),
+      namaItem: getTroubleshootingItemName(code, catalog, targetYear),
       kuotaBast,
       usulanKpm: queue.length,
       excessCount,
@@ -1309,7 +1588,7 @@ export function reconcileProposalWithBast(params: {
     const code = block.itemCode;
     const totalPropForItem = proposalTotalByItem.get(code) ?? 0;
     const totalBastForItem = bastQuotaByItem.get(code) ?? 0;
-    const itemName = getTroubleshootingItemName(code, catalog);
+    const itemName = getTroubleshootingItemName(code, catalog, targetYear);
 
     for (const slot of block.slots) {
       const propKpm = assignedPropByBastSlot.get(slot) || null;
@@ -1445,7 +1724,7 @@ export function reconcileProposalWithBast(params: {
     const manualSet = manualExcludedKeysSetByItem.get(code) || new Set<string>();
     const totalPropForItem = proposalTotalByItem.get(code) ?? 0;
     const totalBastForItem = bastQuotaByItem.get(code) ?? 0;
-    const itemName = getTroubleshootingItemName(code, catalog);
+    const itemName = getTroubleshootingItemName(code, catalog, targetYear);
 
     for (const propKpm of excludedForItem) {
       const matchedBast = matchedBastByPropRow.get(propKpm) || null;
@@ -1545,11 +1824,11 @@ export function reconcileProposalWithBast(params: {
       detectedItems.length > 0
         ? detectedItems.join(', ')
         : TROUBLESHOOTING_ITEM_META[code]?.defaultBastDescription ||
-          getTroubleshootingItemName(code, catalog);
+          getTroubleshootingItemName(code, catalog, targetYear);
 
     return {
       kodeItem: code,
-      namaItem: getTroubleshootingItemName(code, catalog),
+      namaItem: getTroubleshootingItemName(code, catalog, targetYear),
       rincianBarangBast,
       kuotaBast,
       usulanKpm,

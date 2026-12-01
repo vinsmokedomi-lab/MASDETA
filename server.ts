@@ -2362,7 +2362,7 @@ async function startServer() {
             config: {
               systemInstruction:
                 'Anda adalah mesin ekstraksi tabel dokumen resmi BAST Dinas Indonesia yang sangat presisi. Selalu ekstrak semua baris dari halaman 1 sampai halaman terakhir secara lengkap dan akurat.',
-              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
               responseMimeType: 'application/json',
               responseSchema: {
                 type: Type.OBJECT,
@@ -2431,7 +2431,7 @@ async function startServer() {
           config: {
             systemInstruction:
               'Anda adalah mesin ekstraksi tabel Daftar KPM Proposal yang sangat teliti. Ekstrak seluruh baris KPM non-kosong dari halaman 1 hingga halaman terakhir sesuai urutan tabel asli.',
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
             responseMimeType: 'application/json',
             responseSchema: {
               type: Type.OBJECT,
