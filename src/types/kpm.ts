@@ -667,6 +667,81 @@ export interface TroubleshootingReconcileSnapshot {
   updatedItemQuotas?: boolean;
 }
 
+export interface TroubleshootingApplyShiftedKpmItem {
+  kpmId: string;
+  nama: string;
+  kodeItem: string;
+  oldSlot: number | null;
+  newSlot: number;
+  delta: number | null;
+  pengelola: string;
+  oldRegisterCode?: string;
+  newRegisterCode?: string;
+  bastOriginalNo?: number | null;
+  reason?: string;
+}
+
+export interface TroubleshootingApplyEmptySlotItem {
+  slotNumber: number;
+  kodeItem: string;
+  status: 'added' | 'kept' | 'moved';
+  previousSlot?: number | null;
+  previousKpmName?: string;
+}
+
+export interface TroubleshootingApplyRemovedKpmItem {
+  kpmId: string;
+  nama: string;
+  kodeItem: string;
+  oldSlot: number | null;
+  pengelola: string;
+  bastMatchedNo?: number | null;
+  reason: string;
+}
+
+export interface TroubleshootingApplyCreatedBastItem {
+  kpmId: string;
+  nama: string;
+  kodeItem: string;
+  newSlot: number;
+  bastOriginalNo: number | null;
+  oldItemCode?: string;
+}
+
+export interface TroubleshootingApplyQuotaChangeItem {
+  kodeItem: string;
+  namaItem: string;
+  oldQuota: number;
+  newQuota: number;
+}
+
+export interface TroubleshootingApplyDetailRecord {
+  snapshotId: string;
+  proposalId: string;
+  proposalName: string;
+  tahun: string;
+  bastTitle: string;
+  appliedAt: string;
+  appliedBy: string;
+  firstShiftOrigin?: {
+    slotNumber: number;
+    kodeItem?: string;
+    reason: string;
+  } | null;
+  shiftedKpms: TroubleshootingApplyShiftedKpmItem[];
+  emptySlots: TroubleshootingApplyEmptySlotItem[];
+  removedEmptySlots: Array<{ slotNumber: number; kodeItem: string }>;
+  removedKpms: TroubleshootingApplyRemovedKpmItem[];
+  createdFromBast: TroubleshootingApplyCreatedBastItem[];
+  quotaChanges: TroubleshootingApplyQuotaChangeItem[];
+  quotaProtectedReason?: string;
+  unchangedCount: number;
+  totalBeforeKpmCount: number;
+  totalAfterKpmCount: number;
+  undoneAt?: string;
+  undoneBy?: string;
+}
+
 export type ProposalDestinationType = 'OPD' | 'Kecamatan' | 'Kelurahan';
 
 export interface SavedRabSubItem {

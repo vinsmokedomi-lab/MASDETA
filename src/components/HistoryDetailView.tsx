@@ -17,6 +17,7 @@ import {
   ProposalKpmHistoryEntry,
   ProposalRecord,
   TrashRecordItem,
+  TroubleshootingApplyDetailRecord,
   TroubleshootingReconcileSnapshot,
 } from '../types/kpm';
 import { formatUploadDateTime } from '../utils/imageProcessor';
@@ -26,6 +27,7 @@ import {
   HistoryKpmReasonModal,
   resolveReasonPreviewForHistoryEntry,
 } from './HistoryKpmReasonModal';
+import { ReconcileApplyDetailModal } from './ReconcileApplyDetailModal';
 
 interface HistoryDetailViewProps {
   mode: 'proposal' | 'kpm';
@@ -37,6 +39,7 @@ interface HistoryDetailViewProps {
   proposalChangeLogs?: ProposalChangeLogEntry[];
   trashBin?: TrashRecordItem[];
   activeReconcileSnapshot?: TroubleshootingReconcileSnapshot | null;
+  reconcileApplyDetails?: Record<string, TroubleshootingApplyDetailRecord>;
   onUndoReconcileSnapshot?: (
     snapshotOrProposalId: string
   ) => Promise<{ ok: boolean; message?: string; warning?: string }>;
@@ -59,6 +62,7 @@ export function HistoryDetailView({
   proposalChangeLogs = [],
   trashBin = [],
   activeReconcileSnapshot = null,
+  reconcileApplyDetails = {},
   onUndoReconcileSnapshot,
   onSelectKpm,
   onAddManualProposalChange,
@@ -72,6 +76,8 @@ export function HistoryDetailView({
   const [confirmUndoOpen, setConfirmUndoOpen] = useState(false);
   const [undoBusy, setUndoBusy] = useState(false);
   const [selectedHistoryEntry, setSelectedHistoryEntry] =
+    useState<ProposalKpmHistoryEntry | null>(null);
+  const [selectedReconcileEntry, setSelectedReconcileEntry] =
     useState<ProposalKpmHistoryEntry | null>(null);
 
   const handleConfirmUndo = async () => {
@@ -192,64 +198,79 @@ export function HistoryDetailView({
                     return (
                       <div
                         key={entry.id}
-                        className={`flex items-start gap-3 px-4 py-3.5 ${
-                          matchingActiveApply ? 'bg-amber-50/40' : ''
+                        className={`px-4 py-3.5 transition-colors ${
+                          matchingActiveApply ? 'bg-amber-50/40' : 'hover:bg-slate-50/90'
                         }`}
                       >
-                        <div
-                          className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
-                            isReconcileApply
-                              ? 'bg-teal-50 text-teal-700'
-                              : 'bg-amber-50 text-amber-700'
-                          }`}
+                        <button
+                          type="button"
+                          onClick={() => setSelectedReconcileEntry(entry)}
+                          className="group flex w-full items-start gap-3 text-left focus:outline-none"
                         >
-                          {isReconcileApply ? (
-                            <Wrench className="h-4 w-4" />
-                          ) : (
-                            <RotateCcw className="h-4 w-4" />
-                          )}
-                        </div>
-
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <p className="text-sm font-semibold text-slate-900">
-                              {isReconcileApply
-                                ? 'Troubleshooting & Rekonsiliasi BAST Dinas'
-                                : 'Undo Rekonsiliasi BAST Dinas'}
-                            </p>
-                            <span
-                              className={`shrink-0 text-xs font-bold ${
-                                isReconcileApply ? 'text-teal-700' : 'text-amber-700'
-                              }`}
-                            >
-                              {isReconcileApply ? 'Apply BAST' : 'Dibatalkan'}
-                            </span>
+                          <div
+                            className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
+                              isReconcileApply
+                                ? 'bg-teal-50 text-teal-700'
+                                : 'bg-amber-50 text-amber-700'
+                            }`}
+                          >
+                            {isReconcileApply ? (
+                              <Wrench className="h-4 w-4" />
+                            ) : (
+                              <RotateCcw className="h-4 w-4" />
+                            )}
                           </div>
-                          <p className="mt-0.5 text-xs leading-relaxed text-slate-700">
-                            {entry.kpmName}
-                          </p>
-                          <p className="mt-1 text-xs text-slate-500 tabular-nums">
-                            {formatUploadDateTime(entry.timestamp)} · Oleh {entry.actorName}
-                          </p>
-                          {matchingActiveApply && onUndoReconcileSnapshot && (
-                            <div className="mt-2.5">
-                              <button
-                                type="button"
-                                disabled={
-                                  isOffline ||
-                                  !canUpdate ||
-                                  proposal.status === 'locked' ||
-                                  undoBusy
-                                }
-                                onClick={() => setConfirmUndoOpen(true)}
-                                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-amber-600 px-3.5 text-xs font-bold text-white transition-colors hover:bg-amber-700 disabled:cursor-not-allowed disabled:opacity-50"
-                              >
-                                <RotateCcw className="h-3.5 w-3.5" />
-                                <span>Batalkan Apply (Undo)</span>
-                              </button>
+
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <p className="text-sm font-semibold text-slate-900 underline-offset-2 group-hover:text-teal-700 group-hover:underline">
+                                {isReconcileApply
+                                  ? 'Troubleshooting & Rekonsiliasi BAST Dinas'
+                                  : 'Undo Rekonsiliasi BAST Dinas'}
+                              </p>
+                              <div className="flex shrink-0 items-center gap-1">
+                                <span
+                                  className={`text-xs font-bold ${
+                                    isReconcileApply ? 'text-teal-700' : 'text-amber-700'
+                                  }`}
+                                >
+                                  {isReconcileApply ? 'Apply BAST' : 'Dibatalkan'}
+                                </span>
+                                <ChevronRight className="h-3.5 w-3.5 text-slate-400 transition-transform group-hover:translate-x-0.5 group-hover:text-teal-600" />
+                              </div>
                             </div>
-                          )}
-                        </div>
+                            <p className="mt-0.5 text-xs leading-relaxed text-slate-700">
+                              {entry.kpmName}
+                            </p>
+                            <div className="mt-1 flex flex-wrap items-center justify-between gap-1.5">
+                              <p className="text-xs text-slate-500 tabular-nums">
+                                {formatUploadDateTime(entry.timestamp)} · Oleh {entry.actorName}
+                              </p>
+                              <span className="text-[11px] font-semibold text-teal-700">
+                                Lihat Rincian Perubahan
+                              </span>
+                            </div>
+                          </div>
+                        </button>
+
+                        {matchingActiveApply && onUndoReconcileSnapshot && (
+                          <div className="mt-2.5 pl-11">
+                            <button
+                              type="button"
+                              disabled={
+                                isOffline ||
+                                !canUpdate ||
+                                proposal.status === 'locked' ||
+                                undoBusy
+                              }
+                              onClick={() => setConfirmUndoOpen(true)}
+                              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-amber-600 px-3.5 text-xs font-bold text-white transition-colors hover:bg-amber-700 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              <RotateCcw className="h-3.5 w-3.5" />
+                              <span>Batalkan Apply (Undo)</span>
+                            </button>
+                          </div>
+                        )}
                       </div>
                     );
                   }
@@ -411,6 +432,56 @@ export function HistoryDetailView({
               : undefined
           }
         />
+
+        {(() => {
+          const resolvedDetail = selectedReconcileEntry
+            ? (selectedReconcileEntry.toProposal
+                ? reconcileApplyDetails[selectedReconcileEntry.toProposal]
+                : undefined) ??
+              Object.values(reconcileApplyDetails).find(
+                (d) =>
+                  d.proposalId === proposal.id &&
+                  d.appliedAt === selectedReconcileEntry.timestamp
+              ) ??
+              null
+            : null;
+          const canUndoSelected = Boolean(
+            selectedReconcileEntry &&
+              selectedReconcileEntry.registerCode === 'ACTLOG::reconcile_apply' &&
+              activeReconcileSnapshot &&
+              activeReconcileSnapshot.proposalId === proposal.id &&
+              (selectedReconcileEntry.toProposal === activeReconcileSnapshot.id ||
+                selectedReconcileEntry.timestamp === activeReconcileSnapshot.appliedAt) &&
+              onUndoReconcileSnapshot &&
+              !isOffline &&
+              canUpdate &&
+              proposal.status !== 'locked'
+          );
+
+          return (
+            <ReconcileApplyDetailModal
+              open={Boolean(selectedReconcileEntry)}
+              detail={resolvedDetail}
+              fallbackTitle={
+                selectedReconcileEntry?.registerCode === 'ACTLOG::reconcile_undo'
+                  ? 'Undo Rekonsiliasi BAST Dinas'
+                  : 'Troubleshooting & Rekonsiliasi BAST Dinas'
+              }
+              fallbackSummary={selectedReconcileEntry?.kpmName}
+              fallbackTimestamp={selectedReconcileEntry?.timestamp}
+              fallbackActor={selectedReconcileEntry?.actorName}
+              isUndoEntry={selectedReconcileEntry?.registerCode === 'ACTLOG::reconcile_undo'}
+              canUndo={canUndoSelected}
+              onRequestUndo={() => {
+                setSelectedReconcileEntry(null);
+                setConfirmUndoOpen(true);
+              }}
+              records={records}
+              onSelectKpm={onSelectKpm}
+              onClose={() => setSelectedReconcileEntry(null)}
+            />
+          );
+        })()}
       </div>
     );
   }
@@ -506,6 +577,12 @@ export function HistoryDetailView({
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <p className="text-sm font-medium text-slate-900">{title}</p>
+                        {entry.proposal && (
+                          <p className="mt-0.5 text-[11px] font-medium text-teal-700">
+                            Proposal / Wadah: {entry.proposal}
+                            {entry.tahun ? ` (${entry.tahun})` : ''}
+                          </p>
+                        )}
                         <p className="mt-0.5 text-xs text-slate-500 tabular-nums">
                           {formatUploadDateTime(entry.timestamp)} · Oleh{' '}
                           <span className="font-semibold text-slate-700">{entry.actorName}</span>

@@ -2337,6 +2337,7 @@ export async function deleteKpmRecordWithSideEffectsInSupabase(params: {
   updatedRecordsInProposal?: KpmRecord[];
   proposals: ProposalRecord[];
   pengelolaList: PengelolaProfile[];
+  auditLogs?: KpmAuditLogEntry[];
   historyEntries?: ProposalKpmHistoryEntry[];
 }): Promise<void> {
   const {
@@ -2344,6 +2345,7 @@ export async function deleteKpmRecordWithSideEffectsInSupabase(params: {
     updatedRecordsInProposal = [],
     proposals,
     pengelolaList,
+    auditLogs = [],
     historyEntries = [],
   } = params;
 
@@ -2354,6 +2356,14 @@ export async function deleteKpmRecordWithSideEffectsInSupabase(params: {
       buildKpmRecordRow(rec, proposals, pengelolaList)
     );
     await upsertInChunks('kpm_records', kpmRows, 'id');
+  }
+
+  if (auditLogs.length > 0) {
+    const upsertedIds =
+      updatedRecordsInProposal.length > 0
+        ? new Set(updatedRecordsInProposal.map((r) => r.id))
+        : undefined;
+    await appendKpmAuditLogsInSupabase(auditLogs, upsertedIds);
   }
 
   if (historyEntries.length > 0) {

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import {
   AlertTriangle,
   Archive,
@@ -11,6 +11,7 @@ import {
   ChevronRight,
   Database,
   Eye,
+  GripVertical,
   Lock,
   Package,
   Pencil,
@@ -29,6 +30,7 @@ import {
   KpmDeleteAction,
   KpmRecord,
   ProposalRecord,
+  ProposalReportMetaMap,
   ProposalSlotMap,
   SlotRemovalMode,
   ValidationStatus,
@@ -46,6 +48,8 @@ import {
   resolveKpmDomicile,
   resolveProposalAreaScope,
   resolveProposalSlotStateForGroup,
+  resolveProposalSlotZones,
+  resolveZoneItemForSlotNumber,
 } from '../utils/imageProcessor';
 import { useIsDesktopWeb } from '../utils/platform';
 import { DriveImage } from './DriveImage';
@@ -73,6 +77,7 @@ interface KpmListViewProps {
   proposalFilter?: string;
   onChangeProposalFilter?: (proposal: string) => void;
   proposalSlotMap?: ProposalSlotMap;
+  proposalReportMetaMap?: ProposalReportMetaMap;
   canUpdate?: boolean;
   canDelete?: boolean;
   isLoading?: boolean;
@@ -93,6 +98,12 @@ interface KpmListViewProps {
     tahun: string,
     target: { kind: 'kpm'; kpmId: string } | { kind: 'empty'; slotNumber: number },
     direction: 'up' | 'down'
+  ) => void;
+  onReorderSlot?: (
+    proposalName: string,
+    tahun: string,
+    target: { kind: 'kpm'; kpmId: string } | { kind: 'empty'; slotNumber: number },
+    targetIndex: number
   ) => void;
   onRemoveEmptySlot?: (proposalName: string, tahun: string, slotNumber: number) => void;
   onFillEmptySlotFromDatabase?: (
@@ -116,6 +127,7 @@ interface KpmListViewProps {
     patch: {
       validasi?: ValidationStatus;
       targetProposalId?: string;
+      targetSlotNumber?: number | null;
       dtsen?: string;
       item?: string;
       markAllSubItems?: boolean;
@@ -138,6 +150,7 @@ export function KpmListView({
   proposalFilter = 'all',
   onChangeProposalFilter,
   proposalSlotMap = {},
+  proposalReportMetaMap = {},
   canUpdate = true,
   canDelete = true,
   isLoading = false,
@@ -148,6 +161,7 @@ export function KpmListView({
   onCreateNew,
   onCreateForEmptySlot,
   onMoveSlot,
+  onReorderSlot,
   onRemoveEmptySlot,
   onFillEmptySlotFromDatabase,
   onSelectRecord,
@@ -189,6 +203,15 @@ export function KpmListView({
     item?: string;
   } | null>(null);
   const [dbPickerQuery, setDbPickerQuery] = useState('');
+  const [dragState, setDragState] = useState<{
+    sourceIndex: number;
+    target: { kind: 'kpm'; kpmId: string } | { kind: 'empty'; slotNumber: number };
+    label: string;
+    currentItem: string;
+    pointerX: number;
+    pointerY: number;
+    rawInsertIndex: number;
+  } | null>(null);
 
   // Debounce pencarian minimal 500ms untuk mencegah query berulang setiap ketikan
   useEffect(() => {
@@ -685,6 +708,182 @@ export function KpmListView({
     [mergedSlots]
   );
 
+  const effectiveVisibleLimit = isSlotViewActive
+    ? Math.max(visibleLimit, mergedSlots.length <= 250 ? 250 : visibleLimit)
+    : visibleLimit;
+
+  const canDragReorder = Boolean(
+    isSlotViewActive &&
+      activeProposalRecord &&
+      canUpdate &&
+      !activeProposalLocked &&
+      !isOffline &&
+      onReorderSlot &&
+      mergedSlots.length > 1
+  );
+
+  const slotZones = useMemo(
+    () =>
+      isSlotViewActive && activeProposalRecord
+        ? resolveProposalSlotZones(
+            activeProposalRecord,
+            mergedSlots,
+            items,
+            proposalReportMetaMap
+          )
+        : [],
+    [
+      isSlotViewActive,
+      activeProposalRecord,
+      mergedSlots,
+      items,
+      proposalReportMetaMap,
+    ]
+  );
+
+  const dragPreviewInfo = useMemo(() => {
+    if (!dragState) return null;
+    const rawIdx = dragState.rawInsertIndex;
+    const targetSlotIndex = Math.max(
+      0,
+      Math.min(
+        mergedSlots.length - 1,
+        rawIdx > dragState.sourceIndex ? rawIdx - 1 : rawIdx
+      )
+    );
+    const targetSlotNumber = targetSlotIndex + 1;
+    const isSamePosition = targetSlotIndex === dragState.sourceIndex;
+    const previewZoneItem = resolveZoneItemForSlotNumber(
+      targetSlotNumber,
+      slotZones,
+      true
+    );
+    const curUpper = dragState.currentItem.trim().toUpperCase();
+    const itemWillChange = Boolean(
+      !isSamePosition &&
+        previewZoneItem &&
+        curUpper &&
+        previewZoneItem !== curUpper
+    );
+    return {
+      targetSlotIndex,
+      targetSlotNumber,
+      isSamePosition,
+      previewZoneItem,
+      itemWillChange,
+    };
+  }, [dragState, mergedSlots.length, slotZones]);
+
+  useEffect(() => {
+    if (!dragState) return;
+    document.body.style.userSelect = 'none';
+
+    const computeRawInsertIndex = (clientY: number): number => {
+      const nodes = Array.from(
+        document.querySelectorAll<HTMLElement>('[data-slot-row-idx]')
+      );
+      if (nodes.length === 0) return dragState.rawInsertIndex;
+      const itemsWithRect = nodes
+        .map((el) => ({
+          idx: parseInt(el.dataset.slotRowIdx || '-1', 10),
+          rect: el.getBoundingClientRect(),
+        }))
+        .filter((x) => Number.isFinite(x.idx) && x.idx >= 0)
+        .sort((a, b) => a.idx - b.idx);
+      if (itemsWithRect.length === 0) return dragState.rawInsertIndex;
+      for (const item of itemsWithRect) {
+        const midY = item.rect.top + item.rect.height / 2;
+        if (clientY < midY) return item.idx;
+      }
+      return itemsWithRect[itemsWithRect.length - 1].idx + 1;
+    };
+
+    const handlePointerMove = (e: PointerEvent) => {
+      const nextRawIdx = computeRawInsertIndex(e.clientY);
+      setDragState((prev) =>
+        prev
+          ? {
+              ...prev,
+              pointerX: e.clientX,
+              pointerY: e.clientY,
+              rawInsertIndex: nextRawIdx,
+            }
+          : null
+      );
+    };
+
+    const scrollTimer = window.setInterval(() => {
+      setDragState((cur) => {
+        if (!cur) return cur;
+        const edgeThreshold = 92;
+        if (cur.pointerY < edgeThreshold) {
+          window.scrollBy(0, -14);
+        } else if (cur.pointerY > window.innerHeight - edgeThreshold) {
+          window.scrollBy(0, 14);
+        }
+        return cur;
+      });
+    }, 32);
+
+    const handlePointerFinish = () => {
+      setDragState((cur) => {
+        if (cur && activeProposalRecord && onReorderSlot) {
+          const rawIdx = cur.rawInsertIndex;
+          const targetIdx = Math.max(
+            0,
+            Math.min(
+              mergedSlots.length - 1,
+              rawIdx > cur.sourceIndex ? rawIdx - 1 : rawIdx
+            )
+          );
+          if (targetIdx !== cur.sourceIndex) {
+            onReorderSlot(
+              activeProposalRecord.namaProposal,
+              activeProposalRecord.tahun,
+              cur.target,
+              targetIdx
+            );
+          }
+        }
+        return null;
+      });
+    };
+
+    window.addEventListener('pointermove', handlePointerMove, { passive: true });
+    window.addEventListener('pointerup', handlePointerFinish);
+    window.addEventListener('pointercancel', handlePointerFinish);
+
+    return () => {
+      document.body.style.userSelect = '';
+      window.clearInterval(scrollTimer);
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerFinish);
+      window.removeEventListener('pointercancel', handlePointerFinish);
+    };
+  }, [Boolean(dragState), activeProposalRecord, onReorderSlot, mergedSlots.length]);
+
+  const startSlotDrag = (
+    e: ReactPointerEvent,
+    sourceIndex: number,
+    target: { kind: 'kpm'; kpmId: string } | { kind: 'empty'; slotNumber: number },
+    label: string,
+    currentItem: string
+  ) => {
+    if (!canDragReorder) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setOpenSwipeId(null);
+    setDragState({
+      sourceIndex,
+      target,
+      label,
+      currentItem,
+      pointerX: e.clientX,
+      pointerY: e.clientY,
+      rawInsertIndex: sourceIndex,
+    });
+  };
+
   const toggleSelectRecord = (id: string) => {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
@@ -703,6 +902,7 @@ export function KpmListView({
   const runBulkPatch = async (patch: {
     validasi?: ValidationStatus;
     targetProposalId?: string;
+    targetSlotNumber?: number | null;
     dtsen?: string;
     item?: string;
     markAllSubItems?: boolean;
@@ -923,15 +1123,15 @@ export function KpmListView({
               <p className="text-[11px] text-teal-800/85">
                 {isNativeApp ? (
                   <>
-                    Geser kiri baris KPM untuk tombol <strong>↑ / ↓</strong> &amp; <strong>Edit</strong>, atau gunakan toggle di kanan untuk absensi kehadiran.
+                    Tarik pegangan <strong>⋮⋮</strong> di kiri nomor urut untuk memindahkan baris langsung (Drag &amp; Drop), atau geser kiri untuk tombol <strong>↑ / ↓</strong> &amp; <strong>Edit</strong>. Item otomatis menyesuaikan zona kuota proposal.
                   </>
                 ) : (
                   <>
                     <span className="hidden md:inline">
-                      Gunakan tombol panah ↑ / ↓ pada kolom Aksi untuk mengatur urutan prioritas KPM. Jika KPM dikeluarkan, nomor urutnya dipertahankan sebagai Baris Kosong.
+                      Tarik pegangan <strong>⋮⋮</strong> pada kolom No untuk memindahkan baris langsung (Drag &amp; Drop), atau gunakan tombol <strong>↑ / ↓</strong>. Item bantuan otomatis menyesuaikan zona kuota &amp; hirarki proposal jika melewati batas item.
                     </span>
                     <span className="md:hidden">
-                      Geser kiri baris KPM untuk tombol <strong>↑ / ↓</strong> &amp; <strong>Edit</strong>, atau gunakan toggle di kanan untuk absensi kehadiran.
+                      Tarik pegangan <strong>⋮⋮</strong> di kiri nomor urut untuk memindahkan baris langsung (Drag &amp; Drop), atau geser kiri untuk tombol <strong>↑ / ↓</strong> &amp; <strong>Edit</strong>.
                     </span>
                   </>
                 )}
@@ -1160,7 +1360,7 @@ export function KpmListView({
                 <table className="w-full table-fixed border-collapse text-left text-xs">
                   <thead>
                     <tr className="border-b border-slate-200 bg-slate-50/90 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                      <th className="w-11 px-2 py-3 text-center">No</th>
+                      <th className={`${canDragReorder ? 'w-16' : 'w-11'} px-2 py-3 text-center`}>No</th>
                       <th className="w-[33%] px-2.5 py-3">KPM</th>
                       <th className="w-[24%] px-2.5 py-3">Proposal &amp; Wilayah</th>
                       <th className="w-[13%] px-2.5 py-3">Pengelola</th>
@@ -1169,19 +1369,57 @@ export function KpmListView({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {renderedEntries.slice(0, visibleLimit).map((entry, entryIdx) => {
+                    {renderedEntries.slice(0, effectiveVisibleLimit).map((entry, entryIdx) => {
                       const canMoveUp = entryIdx > 0;
                       const canMoveDown = entryIdx < renderedEntries.length - 1;
+                      const isDraggingRow = dragState?.sourceIndex === entryIdx;
+                      const showDropBefore =
+                        dragState &&
+                        dragState.rawInsertIndex === entryIdx &&
+                        dragState.rawInsertIndex !== dragState.sourceIndex &&
+                        dragState.rawInsertIndex !== dragState.sourceIndex + 1;
+                      const showDropAfterLast =
+                        dragState &&
+                        entryIdx === Math.min(renderedEntries.length, effectiveVisibleLimit) - 1 &&
+                        dragState.rawInsertIndex === entryIdx + 1 &&
+                        dragState.rawInsertIndex !== dragState.sourceIndex + 1;
 
                       if (entry.kind === 'empty') {
                         const slotLabel = String(entry.slotNumber).padStart(2, '0');
                         return (
                           <tr
                             key={`dt-empty-${entry.slotNumber}`}
-                            className="border-l-4 border-l-amber-400 bg-amber-50/50"
+                            data-slot-row-idx={entryIdx}
+                            className={`border-l-4 border-l-amber-400 transition-colors ${
+                              isDraggingRow ? 'bg-teal-50 opacity-50' : 'bg-amber-50/50'
+                            } ${showDropBefore ? 'shadow-[inset_0_3px_0_0_#0f766e]' : ''} ${
+                              showDropAfterLast ? 'shadow-[inset_0_-3px_0_0_#0f766e]' : ''
+                            }`}
                           >
                             <td className="px-2 py-2.5 text-center font-mono text-[11px] font-bold text-amber-800 tabular-nums">
-                              {slotLabel}
+                              <div className="inline-flex items-center justify-center gap-1">
+                                {canDragReorder && (
+                                  <button
+                                    type="button"
+                                    onPointerDown={(e) =>
+                                      startSlotDrag(
+                                        e,
+                                        entryIdx,
+                                        { kind: 'empty', slotNumber: entry.slotNumber },
+                                        `Baris Kosong #${slotLabel}`,
+                                        entry.emptySlot.item || ''
+                                      )
+                                    }
+                                    onClick={(e) => e.stopPropagation()}
+                                    title="Tarik untuk memindahkan nomor urut baris kosong"
+                                    aria-label={`Tarik baris kosong nomor ${slotLabel}`}
+                                    className="touch-none cursor-grab rounded p-0.5 text-amber-600 hover:bg-amber-100 hover:text-amber-900 active:cursor-grabbing"
+                                  >
+                                    <GripVertical className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
+                                <span>{slotLabel}</span>
+                              </div>
                             </td>
                             <td className="px-2.5 py-2.5" colSpan={4}>
                               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1345,7 +1583,9 @@ export function KpmListView({
                       return (
                         <tr
                           key={`dt-${rec.id}`}
+                          data-slot-row-idx={isSlotViewActive ? entryIdx : undefined}
                           onClick={() => {
+                            if (dragState) return;
                             if (bulkMode) {
                               if (locked) {
                                 setLockedNoticeRecord(rec);
@@ -1357,7 +1597,13 @@ export function KpmListView({
                             onSelectRecord(rec);
                           }}
                           className={`cursor-pointer transition-colors ${
-                            isSelected ? 'bg-teal-50/70' : 'hover:bg-slate-50'
+                            isDraggingRow
+                              ? 'bg-teal-50/90 opacity-50'
+                              : isSelected
+                                ? 'bg-teal-50/70'
+                                : 'hover:bg-slate-50'
+                          } ${showDropBefore ? 'shadow-[inset_0_3px_0_0_#0f766e]' : ''} ${
+                            showDropAfterLast ? 'shadow-[inset_0_-3px_0_0_#0f766e]' : ''
                           }`}
                         >
                           <td className="px-2 py-2.5 text-center font-mono text-[11px] font-bold text-slate-500 tabular-nums">
@@ -1372,7 +1618,29 @@ export function KpmListView({
                                 )}
                               </span>
                             ) : (
-                              absenLabel
+                              <div className="inline-flex items-center justify-center gap-1">
+                                {canDragReorder && !locked && (
+                                  <button
+                                    type="button"
+                                    onPointerDown={(e) =>
+                                      startSlotDrag(
+                                        e,
+                                        entryIdx,
+                                        { kind: 'kpm', kpmId: rec.id },
+                                        rec.nama,
+                                        rec.item || ''
+                                      )
+                                    }
+                                    onClick={(e) => e.stopPropagation()}
+                                    title="Tarik untuk memindahkan nomor urut KPM"
+                                    aria-label={`Tarik urutan ${rec.nama}`}
+                                    className="touch-none cursor-grab rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-teal-700 active:cursor-grabbing"
+                                  >
+                                    <GripVertical className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
+                                <span>{absenLabel}</span>
+                              </div>
                             )}
                           </td>
                           <td className="px-2.5 py-2.5">
@@ -1620,14 +1888,14 @@ export function KpmListView({
                     </div>
                   </div>
                 )
-              ) : renderedEntries.length > visibleLimit ? (
+              ) : renderedEntries.length > effectiveVisibleLimit ? (
                 <div className="border-t border-slate-100 bg-slate-50/70 p-3">
                   <button
                     type="button"
                     onClick={() => setVisibleLimit((prev) => prev + 40)}
                     className="inline-flex min-h-[40px] w-full items-center justify-center rounded-xl border border-slate-200 bg-white px-4 text-xs font-semibold text-teal-800 transition-colors hover:bg-teal-50"
                   >
-                    Muat Lebih Banyak ({renderedEntries.length - visibleLimit} tersisa)
+                    Muat Lebih Banyak ({renderedEntries.length - effectiveVisibleLimit} tersisa)
                   </button>
                 </div>
               ) : null}
@@ -1635,19 +1903,59 @@ export function KpmListView({
           ) : (
             /* Mobile & Native APK Swipeable Cards */
             <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white divide-y divide-slate-100">
-            {renderedEntries.slice(0, visibleLimit).map((entry, entryIdx) => {
+            {renderedEntries.slice(0, effectiveVisibleLimit).map((entry, entryIdx) => {
               const canMoveUp = entryIdx > 0;
               const canMoveDown = entryIdx < renderedEntries.length - 1;
+              const isDraggingRow = dragState?.sourceIndex === entryIdx;
+              const showDropBefore =
+                dragState &&
+                dragState.rawInsertIndex === entryIdx &&
+                dragState.rawInsertIndex !== dragState.sourceIndex &&
+                dragState.rawInsertIndex !== dragState.sourceIndex + 1;
+              const showDropAfterLast =
+                dragState &&
+                entryIdx === Math.min(renderedEntries.length, effectiveVisibleLimit) - 1 &&
+                dragState.rawInsertIndex === entryIdx + 1 &&
+                dragState.rawInsertIndex !== dragState.sourceIndex + 1;
 
               if (entry.kind === 'empty') {
                 const slotLabel = String(entry.slotNumber).padStart(2, '0');
                 return (
                   <div
                     key={`mob-empty-${entry.slotNumber}`}
-                    className="border-l-4 border-l-amber-400 bg-amber-50/50 px-3.5 py-3 space-y-2.5"
+                    data-slot-row-idx={entryIdx}
+                    className={`relative border-l-4 border-l-amber-400 px-3.5 py-3 space-y-2.5 transition-colors ${
+                      isDraggingRow ? 'bg-teal-50 opacity-50' : 'bg-amber-50/50'
+                    }`}
                   >
+                    {showDropBefore && (
+                      <div className="pointer-events-none absolute top-0 right-0 left-0 z-10 h-[3px] bg-teal-600" />
+                    )}
+                    {showDropAfterLast && (
+                      <div className="pointer-events-none absolute right-0 bottom-0 left-0 z-10 h-[3px] bg-teal-600" />
+                    )}
                     <div className="flex items-start justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-2.5">
+                      <div className="flex min-w-0 items-center gap-2">
+                        {canDragReorder && (
+                          <button
+                            type="button"
+                            onPointerDown={(e) =>
+                              startSlotDrag(
+                                e,
+                                entryIdx,
+                                { kind: 'empty', slotNumber: entry.slotNumber },
+                                `Baris Kosong #${slotLabel}`,
+                                entry.emptySlot.item || ''
+                              )
+                            }
+                            onTouchStart={(e) => e.stopPropagation()}
+                            onClick={(e) => e.stopPropagation()}
+                            aria-label={`Tarik baris kosong nomor ${slotLabel}`}
+                            className="touch-none inline-flex h-8 w-7 shrink-0 cursor-grab items-center justify-center rounded-lg text-amber-700 hover:bg-amber-100 active:cursor-grabbing"
+                          >
+                            <GripVertical className="h-4 w-4" />
+                          </button>
+                        )}
                         <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-dashed border-amber-400 bg-white font-mono text-xs font-bold text-amber-800 tabular-nums">
                           {slotLabel}
                         </div>
@@ -1900,55 +2208,90 @@ export function KpmListView({
               const isSelected = selectedIds.includes(rec.id);
 
               return (
-                <SwipeableRow
+                <div
                   key={rec.id}
-                  id={rec.id}
-                  isOpen={openSwipeId === rec.id}
-                  onOpen={setOpenSwipeId}
-                  onClose={() => setOpenSwipeId(null)}
-                  actions={bulkMode ? [] : swipeActions}
+                  data-slot-row-idx={isSlotViewActive ? entryIdx : undefined}
+                  className="relative"
                 >
-                  <div
-                    className={`flex w-full items-center transition-colors ${
-                      isSelected
-                        ? 'bg-teal-50/70'
-                        : 'hover:bg-slate-50 active:bg-slate-100/70'
-                    }`}
+                  {showDropBefore && (
+                    <div className="pointer-events-none absolute top-0 right-0 left-0 z-10 h-[3px] bg-teal-600" />
+                  )}
+                  {showDropAfterLast && (
+                    <div className="pointer-events-none absolute right-0 bottom-0 left-0 z-10 h-[3px] bg-teal-600" />
+                  )}
+                  <SwipeableRow
+                    id={rec.id}
+                    isOpen={openSwipeId === rec.id}
+                    onOpen={setOpenSwipeId}
+                    onClose={() => setOpenSwipeId(null)}
+                    actions={bulkMode || Boolean(dragState) ? [] : swipeActions}
                   >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (bulkMode) {
-                          if (locked) {
-                            setLockedNoticeRecord(rec);
-                          } else {
-                            toggleSelectRecord(rec.id);
-                          }
-                          return;
-                        }
-                        onSelectRecord(rec);
-                      }}
-                      className={`flex min-w-0 flex-1 items-center gap-2.5 pl-3.5 py-2.5 text-left ${
-                        showMobileAttendanceToggle ? 'pr-2' : 'pr-3.5'
+                    <div
+                      className={`flex w-full items-center transition-colors ${
+                        isDraggingRow
+                          ? 'bg-teal-50/90 opacity-50'
+                          : isSelected
+                            ? 'bg-teal-50/70'
+                            : 'hover:bg-slate-50 active:bg-slate-100/70'
                       }`}
                     >
-                      {bulkMode ? (
-                        <div className="flex w-5 shrink-0 items-center justify-center">
-                          {locked ? (
-                            <Lock className="h-3.5 w-3.5 text-slate-400" />
-                          ) : isSelected ? (
-                            <CheckSquare className="h-4.5 w-4.5 text-teal-700" />
-                          ) : (
-                            <Square className="h-4.5 w-4.5 text-slate-300" />
-                          )}
-                        </div>
-                      ) : !isStandalone ? (
-                        <div className="flex w-5 shrink-0 items-center justify-center">
-                          <span className="font-mono text-[11px] font-bold text-slate-500 tabular-nums">
-                            {absenLabel}
-                          </span>
-                        </div>
-                      ) : null}
+                      {canDragReorder && !locked && !bulkMode && (
+                        <button
+                          type="button"
+                          onPointerDown={(e) =>
+                            startSlotDrag(
+                              e,
+                              entryIdx,
+                              { kind: 'kpm', kpmId: rec.id },
+                              rec.nama,
+                              rec.item || ''
+                            )
+                          }
+                          onTouchStart={(e) => e.stopPropagation()}
+                          onClick={(e) => e.stopPropagation()}
+                          aria-label={`Tarik urutan ${rec.nama}`}
+                          className="touch-none ml-1.5 inline-flex h-10 w-7 shrink-0 cursor-grab items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-teal-700 active:cursor-grabbing"
+                        >
+                          <GripVertical className="h-4 w-4" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (dragState) return;
+                          if (bulkMode) {
+                            if (locked) {
+                              setLockedNoticeRecord(rec);
+                            } else {
+                              toggleSelectRecord(rec.id);
+                            }
+                            return;
+                          }
+                          onSelectRecord(rec);
+                        }}
+                        className={`flex min-w-0 flex-1 items-center gap-2.5 ${
+                          canDragReorder && !locked && !bulkMode ? 'pl-1.5' : 'pl-3.5'
+                        } py-2.5 text-left ${
+                          showMobileAttendanceToggle ? 'pr-2' : 'pr-3.5'
+                        }`}
+                      >
+                        {bulkMode ? (
+                          <div className="flex w-5 shrink-0 items-center justify-center">
+                            {locked ? (
+                              <Lock className="h-3.5 w-3.5 text-slate-400" />
+                            ) : isSelected ? (
+                              <CheckSquare className="h-4.5 w-4.5 text-teal-700" />
+                            ) : (
+                              <Square className="h-4.5 w-4.5 text-slate-300" />
+                            )}
+                          </div>
+                        ) : !isStandalone ? (
+                          <div className="flex w-5 shrink-0 items-center justify-center">
+                            <span className="font-mono text-[11px] font-bold text-slate-500 tabular-nums">
+                              {absenLabel}
+                            </span>
+                          </div>
+                        ) : null}
 
                       {/* Foto Thumbnail Fixed Frame (48x48) */}
                       <div className="relative flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-slate-100 text-slate-500">
@@ -2041,6 +2384,7 @@ export function KpmListView({
                     )}
                   </div>
                 </SwipeableRow>
+                </div>
               );
             })}
             {effectiveServerRecords ? (
@@ -2624,18 +2968,63 @@ export function KpmListView({
       <ProposalPickerModal
         isOpen={isBulkProposalPickerOpen}
         title={`Pilih Proposal Tujuan (${selectedIds.length} KPM)`}
-        subtitle="KPM berstatus Diterima wajib masuk ke salah satu Proposal aktif (Murni / Perubahan)."
+        subtitle={
+          selectedIds.length === 1
+            ? 'Pilih Proposal aktif (Murni / Perubahan), lalu pilih item & nomor urut tujuan.'
+            : 'KPM berstatus Diterima wajib masuk ke salah satu Proposal aktif (Murni / Perubahan).'
+        }
         confirmLabel="Terima & Masukkan"
         proposals={proposals}
         records={records}
+        items={items}
+        proposalSlotMap={proposalSlotMap}
+        proposalReportMetaMap={proposalReportMetaMap}
+        targetRecord={
+          selectedIds.length === 1
+            ? records.find((r) => r.id === selectedIds[0]) ?? null
+            : null
+        }
         wilayahList={wilayahList}
         initialYear={selectedYear}
         onClose={() => setIsBulkProposalPickerOpen(false)}
-        onSelectProposal={(targetProp) => {
+        onSelectProposal={(targetProp, slotPlacement) => {
           setIsBulkProposalPickerOpen(false);
-          void runBulkPatch({ validasi: 'accepted', targetProposalId: targetProp.id });
+          void runBulkPatch({
+            validasi: 'accepted',
+            targetProposalId: targetProp.id,
+            ...(slotPlacement?.targetSlotNumber
+              ? { targetSlotNumber: slotPlacement.targetSlotNumber }
+              : {}),
+            ...(slotPlacement?.targetItem ? { item: slotPlacement.targetItem } : {}),
+          });
         }}
       />
+
+      {/* Floating Drag & Drop Position Preview Badge */}
+      {dragState && dragPreviewInfo && (
+        <div
+          className="pointer-events-none fixed z-[160] -translate-x-1/2 -translate-y-full rounded-xl border border-teal-700 bg-slate-900/95 px-3 py-1.5 text-xs font-semibold text-white shadow-xl"
+          style={{
+            left: Math.max(110, Math.min(window.innerWidth - 110, dragState.pointerX)),
+            top: Math.max(52, dragState.pointerY - 14),
+          }}
+        >
+          <div className="flex items-center gap-1.5 whitespace-nowrap">
+            <span className="max-w-[130px] truncate text-teal-300">{dragState.label}</span>
+            <span>→</span>
+            <span className="tabular-nums">
+              {dragPreviewInfo.isSamePosition
+                ? `Tetap No. ${String(dragPreviewInfo.targetSlotNumber).padStart(2, '0')}`
+                : `No. ${String(dragPreviewInfo.targetSlotNumber).padStart(2, '0')}`}
+            </span>
+            {dragPreviewInfo.itemWillChange && dragPreviewInfo.previewZoneItem && (
+              <span className="rounded bg-amber-400 px-1.5 py-0.5 text-[10px] font-bold text-slate-950">
+                {dragState.currentItem} → {dragPreviewInfo.previewZoneItem}
+              </span>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

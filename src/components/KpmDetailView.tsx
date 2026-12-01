@@ -4,6 +4,7 @@ import {
   Archive,
   ArrowLeft,
   ArrowLeftRight,
+  ArrowRight,
   Camera,
   Check,
   CheckCircle2,
@@ -65,6 +66,7 @@ import {
   PejabatProfile,
   ProposalBastMap,
   ProposalRecord,
+  ProposalReportMetaMap,
   ProposalSlotMap,
   ReportTemplateConfig,
   ScheduleBook,
@@ -124,6 +126,7 @@ interface KpmDetailViewProps {
   proposals: ProposalRecord[];
   wilayahList?: WilayahKabKota[];
   proposalSlotMap?: ProposalSlotMap;
+  proposalReportMetaMap?: ProposalReportMetaMap;
   items: ItemBantuan[];
   auditLogs: KpmAuditLogEntry[];
   currentUserId: string;
@@ -144,7 +147,14 @@ interface KpmDetailViewProps {
     status: ValidationStatus,
     targetProposalId?: string,
     slotHandling?: SlotRemovalMode,
-    reason?: string
+    optionsOrReason?:
+      | string
+      | {
+          skipPermissionCheck?: boolean;
+          reason?: string;
+          targetSlotNumber?: number | null;
+          targetItem?: string;
+        }
   ) => void;
   onToggleAttendance?: (kpmId: string, nextPresent: boolean) => void;
   onUpdateAttendanceRepresentative?: (
@@ -289,6 +299,7 @@ export function KpmDetailView({
   proposals,
   wilayahList = INITIAL_WILAYAH_LIST,
   proposalSlotMap = {},
+  proposalReportMetaMap = {},
   items,
   auditLogs,
   currentUserId,
@@ -2641,6 +2652,65 @@ export function KpmDetailView({
             </div>
           )}
 
+          {(() => {
+            const recentUpdates = recordAuditLogs
+              .filter((l) => !(l.id === initialCreationEntry?.id && l.action === 'created'))
+              .slice(0, 4);
+            if (recentUpdates.length === 0) return null;
+
+            return (
+              <div className="border-t border-slate-100 divide-y divide-slate-100">
+                <div className="bg-slate-50/70 px-4 py-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                  Riwayat Perubahan Terbaru
+                </div>
+                {recentUpdates.map((log) => {
+                  const title =
+                    log.action === 'status_changed'
+                      ? 'Perubahan Status Validasi'
+                      : log.action === 'created'
+                        ? 'Data KPM Didaftarkan'
+                        : 'Pembaruan Data KPM';
+                  return (
+                    <div key={log.id} className="px-4 py-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-slate-900">{title}</p>
+                          <p className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
+                            {formatUploadDateTime(log.timestamp)} · Oleh {log.actorName}
+                          </p>
+                          {log.proposal && (
+                            <p className="mt-0.5 text-[11px] font-medium text-teal-700">
+                              {log.proposal}
+                              {log.tahun ? ` (${log.tahun})` : ''}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                      {log.changes.length > 0 && (
+                        <div className="mt-2 space-y-1.5 rounded-xl border border-slate-100 bg-slate-50/80 p-2.5">
+                          {log.changes.map((chg, idx) => (
+                            <div key={`${log.id}-${chg.field}-${idx}`} className="text-[11px]">
+                              <p className="font-semibold text-slate-700">{chg.field}</p>
+                              {chg.before === '-' ? (
+                                <p className="mt-0.5 font-medium text-teal-800">{chg.after}</p>
+                              ) : (
+                                <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                                  <span className="text-slate-500 line-through">{chg.before}</span>
+                                  <ArrowRight className="h-3 w-3 shrink-0 text-slate-400" />
+                                  <span className="font-semibold text-teal-800">{chg.after}</span>
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })()}
+
           {recordAuditLogs.length > 0 && (
             <button
               type="button"
@@ -3141,12 +3211,19 @@ export function KpmDetailView({
         confirmLabel="Terima & Masukkan"
         proposals={proposals}
         records={allRecords}
+        items={items}
+        proposalSlotMap={proposalSlotMap}
+        proposalReportMetaMap={proposalReportMetaMap}
+        targetRecord={record}
         wilayahList={wilayahList}
         initialYear={record.tahun || 'all'}
         onClose={() => setIsProposalPickerOpen(false)}
-        onSelectProposal={(targetProp) => {
+        onSelectProposal={(targetProp, slotPlacement) => {
           setIsProposalPickerOpen(false);
-          onUpdateStatus(record.id, 'accepted', targetProp.id);
+          onUpdateStatus(record.id, 'accepted', targetProp.id, 'vacate', {
+            targetSlotNumber: slotPlacement?.targetSlotNumber ?? null,
+            targetItem: slotPlacement?.targetItem,
+          });
         }}
       />
 

@@ -1813,7 +1813,8 @@ export function formatAbsenDinasLocationText(
   const parts: string[] = [];
 
   if (kel) {
-    parts.push(`KELURAHAN ${kel.toUpperCase()}`);
+    const kelUpper = kel.toUpperCase().replace(/^KELURAHAN\s+/i, '');
+    parts.push(`KELURAHAN ${kelUpper}`);
   } else if (cleanUpper && !kec) {
     parts.push(cleanUpper);
   } else if (cleanUpper && kec && !cleanUpper.includes(kec.toUpperCase())) {
@@ -1821,7 +1822,8 @@ export function formatAbsenDinasLocationText(
   }
 
   if (kec) {
-    parts.push(`KECAMATAN ${kec.toUpperCase()}`);
+    const kecUpper = kec.toUpperCase().replace(/^KECAMATAN\s+/i, '');
+    parts.push(`KECAMATAN ${kecUpper}`);
   }
   if (kota) {
     parts.push(kota.toUpperCase());

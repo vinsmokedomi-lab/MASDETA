@@ -28,6 +28,7 @@ import {
   ProposalEmptySlot,
   ProposalKpmHistoryEntry,
   ProposalRecord,
+  ProposalReportMetaMap,
   ProposalSlotMap,
   ProposalSlotState,
   ValidationStatus,
@@ -1723,24 +1724,88 @@ export function assignKpmToProposalSlot(
     wilayahList
   );
 
+  const incomingRecord = allRecordsIncludingNew.find((r) => r.id === kpmId);
+  const incomingItemUpper = (incomingRecord?.item || '').trim().toUpperCase();
+
+  let resolvedTargetSlot =
+    targetSlotNumber && targetSlotNumber >= 1 ? targetSlotNumber : null;
+
+  if (!resolvedTargetSlot && state.emptySlots.length > 0) {
+    const recById = new Map(allRecordsIncludingNew.map((r) => [r.id, r]));
+    const sortedEmpty = [...state.emptySlots].sort(
+      (a, b) => a.slotNumber - b.slotNumber
+    );
+    const matchingTyped = incomingItemUpper
+      ? sortedEmpty.find((es) => {
+          const code = (
+            es.item ||
+            (es.previousKpmId ? recById.get(es.previousKpmId)?.item : '') ||
+            ''
+          )
+            .trim()
+            .toUpperCase();
+          return code === incomingItemUpper;
+        })
+      : undefined;
+    const untyped = sortedEmpty.find((es) => {
+      const code = (
+        es.item ||
+        (es.previousKpmId ? recById.get(es.previousKpmId)?.item : '') ||
+        ''
+      ).trim();
+      return !code;
+    });
+    const pickedEmpty = matchingTyped ?? untyped;
+    if (pickedEmpty) {
+      resolvedTargetSlot = pickedEmpty.slotNumber;
+    }
+  }
+
   const hasCustomOrderOrEmpty =
     Boolean(existingResolved.state) &&
     (state.pinnedOrder.length > 0 || state.emptySlots.length > 0);
-  if (!targetSlotNumber && !hasCustomOrderOrEmpty) {
+  if (!resolvedTargetSlot && !hasCustomOrderOrEmpty) {
     // Proposal standar tanpa urutan tetap / baris kosong tetap memakai hierarki otomatis
     return slotMap;
   }
 
   const now = new Date().toISOString();
   const cleanPinned = state.pinnedOrder.filter((id) => id !== kpmId);
-  const cleanEmpty = state.emptySlots.filter((es) => es.slotNumber !== targetSlotNumber);
+  const cleanEmpty = state.emptySlots.filter(
+    (es) => es.slotNumber !== resolvedTargetSlot
+  );
 
-  if (targetSlotNumber && targetSlotNumber >= 1) {
-    const emptyBeforeTarget = cleanEmpty.filter((es) => es.slotNumber < targetSlotNumber).length;
-    const insertIdx = Math.max(0, Math.min(cleanPinned.length, targetSlotNumber - 1 - emptyBeforeTarget));
+  if (resolvedTargetSlot && resolvedTargetSlot >= 1) {
+    const emptyBeforeTarget = cleanEmpty.filter(
+      (es) => es.slotNumber < resolvedTargetSlot!
+    ).length;
+    const insertIdx = Math.max(
+      0,
+      Math.min(cleanPinned.length, resolvedTargetSlot - 1 - emptyBeforeTarget)
+    );
+    cleanPinned.splice(insertIdx, 0, kpmId);
+  } else if (incomingRecord) {
+    // Sisipkan berdasarkan posisi hierarki item (bukan selalu ditumpuk di paling akhir #67)
+    const recById = new Map(allRecordsIncludingNew.map((r) => [r.id, r]));
+    let insertIdx = cleanPinned.length;
+    for (let i = 0; i < cleanPinned.length; i++) {
+      const existingRec = recById.get(cleanPinned[i]);
+      if (!existingRec) continue;
+      if (
+        compareRecordsByDefaultHierarchy(
+          incomingRecord,
+          existingRec,
+          proposals,
+          catalog,
+          wilayahList
+        ) < 0
+      ) {
+        insertIdx = i;
+        break;
+      }
+    }
     cleanPinned.splice(insertIdx, 0, kpmId);
   } else {
-    // Penambahan baru tanpa target slot tidak boleh merebut Baris Kosong; taruh di akhir
     cleanPinned.push(kpmId);
   }
 
@@ -1824,7 +1889,8 @@ export function swapKpmToEmptyProposalSlot(
   allRecordsBeforeChange: KpmRecord[],
   proposals: ProposalRecord[],
   catalog: ItemBantuan[],
-  wilayahList: WilayahKabKota[] = INITIAL_WILAYAH_LIST
+  wilayahList: WilayahKabKota[] = INITIAL_WILAYAH_LIST,
+  proposalQuotaLimit?: number
 ): {
   slotMap: ProposalSlotMap;
   oldSlotNumber: number | null;
@@ -1839,6 +1905,14 @@ export function swapKpmToEmptyProposalSlot(
       newSlotNumber: targetSlotNumber,
     };
   }
+
+  const matchedProp =
+    (proposalId ? proposals.find((p) => p.id === proposalId) : undefined) ??
+    proposals.find(
+      (p) => p.namaProposal === cleanName && (!tahun || p.tahun === tahun)
+    ) ??
+    proposals.find((p) => p.namaProposal === cleanName);
+  const resolvedQuotaLimit = proposalQuotaLimit ?? matchedProp?.jumlahKpm;
 
   const { key, state, merged } = ensureProposalPinnedOrder(
     slotMap,
@@ -1865,10 +1939,17 @@ export function swapKpmToEmptyProposalSlot(
     (es) => es.slotNumber !== targetSlotNumber
   );
 
+  const isOldSlotOverQuota =
+    typeof resolvedQuotaLimit === 'number' &&
+    resolvedQuotaLimit > 0 &&
+    oldSlotNumber !== null &&
+    oldSlotNumber > resolvedQuotaLimit;
+
   if (
     oldSlotNumber &&
     oldSlotNumber >= 1 &&
     oldSlotNumber !== targetSlotNumber &&
+    !isOldSlotOverQuota &&
     !cleanEmpty.some((es) => es.slotNumber === oldSlotNumber)
   ) {
     cleanEmpty.push({
@@ -1911,6 +1992,456 @@ export function swapKpmToEmptyProposalSlot(
   };
 }
 
+export interface ProposalItemZone {
+  code: string;
+  name: string;
+  quota: number;
+  startSlot: number;
+  endSlot: number;
+}
+
+export function resolveProposalSlotZones(
+  proposal: ProposalRecord | undefined,
+  merged: ProposalMergedSlotItem[],
+  catalog: ItemBantuan[],
+  proposalReportMetaMap: ProposalReportMetaMap = {}
+): ProposalItemZone[] {
+  const tahun = proposal?.tahun || '';
+  const yearItems = getItemsForYear(catalog, tahun);
+  const nameByCode = new Map<string, string>();
+  for (const it of yearItems) {
+    nameByCode.set(it.code.trim().toUpperCase(), it.name || it.code);
+  }
+
+  const rawQuotas: Record<string, number> =
+    (proposal?.id ? proposalReportMetaMap[proposal.id]?.itemQuotas : undefined) || {};
+  const quotaEntries = Object.entries(rawQuotas).filter(
+    ([, q]) => typeof q === 'number' && Number.isFinite(q) && q > 0
+  );
+
+  const countsByCode = new Map<string, number>();
+
+  if (quotaEntries.length > 0) {
+    for (const [rawCode, q] of quotaEntries) {
+      const code = rawCode.trim().toUpperCase();
+      if (!code || !q || q <= 0) continue;
+      countsByCode.set(code, (countsByCode.get(code) || 0) + q);
+    }
+  } else {
+    // Derive contiguous blocks from merged order, ignoring isolated out-of-hierarchy trailing entries
+    let maxRankSeen = -1;
+    const seenBlockCodes = new Set<string>();
+    const validEntries: Array<{ code: string }> = [];
+    for (const entry of merged) {
+      const rawCode =
+        entry.kind === 'kpm'
+          ? entry.record.item || ''
+          : entry.emptySlot.item || '';
+      const code = rawCode.trim().toUpperCase();
+      if (!code) continue;
+      const rank = getItemHierarchyRank(code, tahun, catalog);
+      const isOutOfHierarchyTrailing =
+        rank < maxRankSeen && seenBlockCodes.has(code);
+      if (isOutOfHierarchyTrailing) {
+        continue;
+      }
+      if (rank > maxRankSeen) {
+        maxRankSeen = rank;
+      }
+      seenBlockCodes.add(code);
+      validEntries.push({ code });
+    }
+    for (const item of validEntries) {
+      countsByCode.set(item.code, (countsByCode.get(item.code) || 0) + 1);
+    }
+  }
+
+  const orderedCodes = Array.from(countsByCode.keys()).sort((a, b) => {
+    const rankCmp =
+      getItemHierarchyRank(a, tahun, catalog) -
+      getItemHierarchyRank(b, tahun, catalog);
+    if (rankCmp !== 0) return rankCmp;
+    return a.localeCompare(b, 'id');
+  });
+
+  const zones: ProposalItemZone[] = [];
+  let cursor = 1;
+  for (const code of orderedCodes) {
+    const quota = countsByCode.get(code) || 0;
+    if (quota <= 0) continue;
+    zones.push({
+      code,
+      name: nameByCode.get(code) || code,
+      quota,
+      startSlot: cursor,
+      endSlot: cursor + quota - 1,
+    });
+    cursor += quota;
+  }
+  return zones;
+}
+
+export function resolveZoneItemForSlotNumber(
+  slotNumber: number,
+  zones: ProposalItemZone[],
+  fallbackToLastZone = true
+): string | null {
+  if (zones.length === 0 || slotNumber < 1) return null;
+  for (const z of zones) {
+    if (slotNumber >= z.startSlot && slotNumber <= z.endSlot) {
+      return z.code;
+    }
+  }
+  if (fallbackToLastZone && slotNumber > zones[zones.length - 1].endSlot) {
+    return zones[zones.length - 1].code;
+  }
+  return null;
+}
+
+export interface ProposalSlotAvailability {
+  proposalId: string;
+  activeCount: number;
+  quotaLimit: number;
+  emptySlots: Array<{
+    slotNumber: number;
+    itemCode: string;
+    previousKpmName?: string;
+  }>;
+  untypedEmptySlots: Array<{
+    slotNumber: number;
+    previousKpmName?: string;
+  }>;
+  zones: Array<{
+    code: string;
+    name: string;
+    quota: number;
+    filledCount: number;
+    emptySlots: Array<{ slotNumber: number; previousKpmName?: string }>;
+    remainingUnallocated: number;
+    suggestedAppendSlotNumber: number;
+    isOpen: boolean;
+  }>;
+  hasAnyOpenSlot: boolean;
+  hasExplicitQuotas: boolean;
+}
+
+export function analyzeProposalSlotAvailability(
+  proposal: ProposalRecord,
+  records: KpmRecord[],
+  catalog: ItemBantuan[],
+  wilayahList: WilayahKabKota[] = INITIAL_WILAYAH_LIST,
+  proposalSlotMap: ProposalSlotMap = {},
+  excludeKpmId?: string,
+  proposalReportMetaMap: ProposalReportMetaMap = {}
+): ProposalSlotAvailability {
+  const key = getProposalSlotKey(
+    proposal.id,
+    proposal.namaProposal,
+    proposal.tahun,
+    [proposal]
+  );
+  const groupRecords = records.filter((r) => {
+    if (r.validasi !== 'accepted' || !r.proposal?.trim()) return false;
+    if (excludeKpmId && r.id === excludeKpmId) return false;
+    return (
+      getProposalSlotKey(r.proposalId, r.proposal, r.tahun, [proposal]) === key
+    );
+  });
+  const { state } = resolveProposalSlotStateForGroup(
+    proposalSlotMap,
+    proposal.id,
+    proposal.namaProposal,
+    proposal.tahun,
+    [proposal]
+  );
+  const merged = buildMergedProposalSlots({
+    groupRecords,
+    slotState: state,
+    proposals: [proposal],
+    catalog,
+    wilayahList,
+  });
+
+  const recById = new Map(records.map((r) => [r.id, r]));
+  const yearItems = getItemsForYear(catalog, proposal.tahun);
+  const rawQuotas: Record<string, number> =
+    proposalReportMetaMap[proposal.id]?.itemQuotas || {};
+  const quotaEntries = Object.entries(rawQuotas).filter(
+    ([, q]) => typeof q === 'number' && Number.isFinite(q) && q > 0
+  );
+  const hasExplicitQuotas = quotaEntries.length > 0;
+  const quotaMap = new Map<string, number>();
+  for (const [c, q] of quotaEntries) {
+    const up = c.trim().toUpperCase();
+    if (up && q > 0) quotaMap.set(up, q);
+  }
+
+  const filledByItem = new Map<string, number>();
+  const emptyByItem = new Map<
+    string,
+    Array<{ slotNumber: number; previousKpmName?: string }>
+  >();
+  const allEmptySlots: Array<{
+    slotNumber: number;
+    itemCode: string;
+    previousKpmName?: string;
+  }> = [];
+  const untypedEmptySlots: Array<{
+    slotNumber: number;
+    previousKpmName?: string;
+  }> = [];
+
+  for (const entry of merged) {
+    if (entry.kind === 'kpm') {
+      const code = (entry.record.item || '').trim().toUpperCase();
+      if (code) filledByItem.set(code, (filledByItem.get(code) || 0) + 1);
+    } else {
+      const rawCode = (
+        entry.emptySlot.item ||
+        (entry.emptySlot.previousKpmId
+          ? recById.get(entry.emptySlot.previousKpmId)?.item
+          : '') ||
+        ''
+      )
+        .trim()
+        .toUpperCase();
+      allEmptySlots.push({
+        slotNumber: entry.slotNumber,
+        itemCode: rawCode,
+        previousKpmName: entry.emptySlot.previousKpmName,
+      });
+      if (rawCode) {
+        const list = emptyByItem.get(rawCode) ?? [];
+        list.push({
+          slotNumber: entry.slotNumber,
+          previousKpmName: entry.emptySlot.previousKpmName,
+        });
+        emptyByItem.set(rawCode, list);
+      } else {
+        untypedEmptySlots.push({
+          slotNumber: entry.slotNumber,
+          previousKpmName: entry.emptySlot.previousKpmName,
+        });
+      }
+    }
+  }
+
+  const activeCount = groupRecords.length;
+  const quotaLimit = proposal.jumlahKpm ?? 66;
+  const allCodesSet = new Set<string>();
+  yearItems.forEach((it) => allCodesSet.add(it.code.trim().toUpperCase()));
+  quotaMap.forEach((_, c) => allCodesSet.add(c));
+  filledByItem.forEach((_, c) => allCodesSet.add(c));
+  emptyByItem.forEach((_, c) => allCodesSet.add(c));
+
+  const orderedCodes = Array.from(allCodesSet).sort((a, b) => {
+    const rankCmp =
+      getItemHierarchyRank(a, proposal.tahun, catalog) -
+      getItemHierarchyRank(b, proposal.tahun, catalog);
+    if (rankCmp !== 0) return rankCmp;
+    return a.localeCompare(b, 'id');
+  });
+
+  const nameByCode = new Map(
+    yearItems.map((it) => [it.code.trim().toUpperCase(), it.name || it.code])
+  );
+
+  // Helper: suggest contiguous hierarchy slot number for an item when inserting without an explicit empty slot
+  const computeSuggestedHierarchySlot = (targetCode: string): number => {
+    const targetRank = getItemHierarchyRank(targetCode, proposal.tahun, catalog);
+    let lastSameOrEarlierSlot = 0;
+    for (const m of merged) {
+      const mCode = (
+        m.kind === 'kpm' ? m.record.item || '' : m.emptySlot.item || ''
+      )
+        .trim()
+        .toUpperCase();
+      if (!mCode) continue;
+      const mRank = getItemHierarchyRank(mCode, proposal.tahun, catalog);
+      if (mRank <= targetRank) {
+        lastSameOrEarlierSlot = m.slotNumber;
+      }
+    }
+    return lastSameOrEarlierSlot + 1;
+  };
+
+  const hasFreeUnfilledCapacity =
+    activeCount + allEmptySlots.length < quotaLimit;
+
+  const zones = orderedCodes.map((code) => {
+    const quota = quotaMap.get(code) ?? 0;
+    const filledCount = filledByItem.get(code) || 0;
+    const itemEmptySlots = emptyByItem.get(code) || [];
+    const remainingUnallocated = hasExplicitQuotas
+      ? Math.max(0, quota - filledCount - itemEmptySlots.length)
+      : 0;
+    const isOpen =
+      itemEmptySlots.length > 0 ||
+      remainingUnallocated > 0 ||
+      untypedEmptySlots.length > 0 ||
+      (!hasExplicitQuotas && hasFreeUnfilledCapacity);
+    const suggestedAppendSlotNumber =
+      itemEmptySlots[0]?.slotNumber ??
+      untypedEmptySlots[0]?.slotNumber ??
+      computeSuggestedHierarchySlot(code);
+
+    return {
+      code,
+      name: nameByCode.get(code) || code,
+      quota,
+      filledCount,
+      emptySlots: itemEmptySlots,
+      remainingUnallocated,
+      suggestedAppendSlotNumber,
+      isOpen,
+    };
+  });
+
+  const hasAnyOpenSlot =
+    allEmptySlots.length > 0 ||
+    zones.some((z) => z.isOpen) ||
+    activeCount < quotaLimit;
+
+  return {
+    proposalId: proposal.id,
+    activeCount,
+    quotaLimit,
+    emptySlots: allEmptySlots,
+    untypedEmptySlots,
+    zones,
+    hasAnyOpenSlot,
+    hasExplicitQuotas,
+  };
+}
+
+export function moveProposalSlotToIndex(
+  slotMap: ProposalSlotMap,
+  proposalId: string | null | undefined,
+  proposalName: string | undefined,
+  tahun: string | undefined,
+  target: { kind: 'kpm'; kpmId: string } | { kind: 'empty'; slotNumber: number },
+  targetIndex: number,
+  allRecords: KpmRecord[],
+  proposals: ProposalRecord[],
+  catalog: ItemBantuan[],
+  wilayahList: WilayahKabKota[] = INITIAL_WILAYAH_LIST,
+  proposalReportMetaMap: ProposalReportMetaMap = {}
+): {
+  slotMap: ProposalSlotMap;
+  itemUpdatesByKpmId: Record<
+    string,
+    { oldItem: string; newItem: string; slotNumber: number }
+  >;
+} | null {
+  const { key, merged } = ensureProposalPinnedOrder(
+    slotMap,
+    proposalId,
+    proposalName,
+    tahun,
+    allRecords,
+    proposals,
+    catalog,
+    wilayahList
+  );
+  if (merged.length < 2) return null;
+
+  const sourceIdx = merged.findIndex((item) =>
+    target.kind === 'kpm'
+      ? item.kind === 'kpm' && item.record.id === target.kpmId
+      : item.kind === 'empty' && item.slotNumber === target.slotNumber
+  );
+  if (sourceIdx < 0) return null;
+
+  const clampedTargetIdx = Math.max(0, Math.min(merged.length - 1, targetIndex));
+  if (clampedTargetIdx === sourceIdx) return null;
+
+  const matchedProp =
+    (proposalId ? proposals.find((p) => p.id === proposalId) : undefined) ??
+    proposals.find(
+      (p) => p.namaProposal === proposalName && (!tahun || p.tahun === tahun)
+    ) ??
+    proposals.find((p) => p.namaProposal === proposalName);
+
+  const zones = resolveProposalSlotZones(
+    matchedProp,
+    merged,
+    catalog,
+    proposalReportMetaMap
+  );
+  const yearItems = getItemsForYear(catalog, matchedProp?.tahun || tahun || '');
+  const canonicalByUpper = new Map(
+    yearItems.map((it) => [it.code.trim().toUpperCase(), it.code])
+  );
+
+  const reordered = [...merged];
+  const [movedEntry] = reordered.splice(sourceIdx, 1);
+  reordered.splice(clampedTargetIdx, 0, movedEntry);
+
+  const nextPinnedOrder: string[] = [];
+  const nextEmptySlots: ProposalEmptySlot[] = [];
+  const itemUpdatesByKpmId: Record<
+    string,
+    { oldItem: string; newItem: string; slotNumber: number }
+  > = {};
+
+  reordered.forEach((entry, i) => {
+    const nextSlotNo = i + 1;
+    const expectedZoneUpper = resolveZoneItemForSlotNumber(
+      nextSlotNo,
+      zones,
+      true
+    );
+    const canonicalZoneItem = expectedZoneUpper
+      ? canonicalByUpper.get(expectedZoneUpper) || expectedZoneUpper
+      : null;
+
+    if (entry.kind === 'kpm') {
+      nextPinnedOrder.push(entry.record.id);
+      const curUpper = (entry.record.item || '').trim().toUpperCase();
+      if (
+        expectedZoneUpper &&
+        canonicalZoneItem &&
+        curUpper !== expectedZoneUpper
+      ) {
+        itemUpdatesByKpmId[entry.record.id] = {
+          oldItem: entry.record.item,
+          newItem: canonicalZoneItem,
+          slotNumber: nextSlotNo,
+        };
+      }
+    } else {
+      const curEmptyUpper = (entry.emptySlot.item || '').trim().toUpperCase();
+      nextEmptySlots.push({
+        ...entry.emptySlot,
+        slotNumber: nextSlotNo,
+        ...(expectedZoneUpper &&
+        canonicalZoneItem &&
+        curEmptyUpper &&
+        curEmptyUpper !== expectedZoneUpper
+          ? { item: canonicalZoneItem }
+          : {}),
+      });
+    }
+  });
+
+  const nextMap: ProposalSlotMap = {
+    ...slotMap,
+    [key]: {
+      pinnedOrder: nextPinnedOrder,
+      emptySlots: nextEmptySlots,
+      updatedAt: new Date().toISOString(),
+    },
+  };
+  const legacyKey = getLegacyProposalSlotKey(proposalName, tahun);
+  if (legacyKey && legacyKey !== key) {
+    delete nextMap[legacyKey];
+  }
+  return {
+    slotMap: nextMap,
+    itemUpdatesByKpmId,
+  };
+}
+
 export function moveProposalSlotDirection(
   slotMap: ProposalSlotMap,
   proposalId: string | null | undefined,
@@ -1923,7 +2454,7 @@ export function moveProposalSlotDirection(
   catalog: ItemBantuan[],
   wilayahList: WilayahKabKota[] = INITIAL_WILAYAH_LIST
 ): ProposalSlotMap | null {
-  const { key, merged } = ensureProposalPinnedOrder(
+  const { merged } = ensureProposalPinnedOrder(
     slotMap,
     proposalId,
     proposalName,
@@ -1945,36 +2476,19 @@ export function moveProposalSlotDirection(
   const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
   if (swapIdx < 0 || swapIdx >= merged.length) return null;
 
-  const reordered = [...merged];
-  [reordered[idx], reordered[swapIdx]] = [reordered[swapIdx], reordered[idx]];
-
-  const nextPinnedOrder: string[] = [];
-  const nextEmptySlots: ProposalEmptySlot[] = [];
-  reordered.forEach((entry, i) => {
-    const nextSlotNo = i + 1;
-    if (entry.kind === 'kpm') {
-      nextPinnedOrder.push(entry.record.id);
-    } else {
-      nextEmptySlots.push({
-        ...entry.emptySlot,
-        slotNumber: nextSlotNo,
-      });
-    }
-  });
-
-  const nextMap: ProposalSlotMap = {
-    ...slotMap,
-    [key]: {
-      pinnedOrder: nextPinnedOrder,
-      emptySlots: nextEmptySlots,
-      updatedAt: new Date().toISOString(),
-    },
-  };
-  const legacyKey = getLegacyProposalSlotKey(proposalName, tahun);
-  if (legacyKey && legacyKey !== key) {
-    delete nextMap[legacyKey];
-  }
-  return nextMap;
+  const res = moveProposalSlotToIndex(
+    slotMap,
+    proposalId,
+    proposalName,
+    tahun,
+    target,
+    swapIdx,
+    allRecords,
+    proposals,
+    catalog,
+    wilayahList
+  );
+  return res ? res.slotMap : null;
 }
 
 export function removeEmptySlotFromMap(

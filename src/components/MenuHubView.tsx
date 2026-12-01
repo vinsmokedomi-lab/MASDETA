@@ -95,6 +95,7 @@ const MenuLaporanView = lazy(() =>
   import('./MenuLaporanView').then((m) => ({ default: m.MenuLaporanView }))
 );
 import { PengelolaExportModal } from './PengelolaExportModal';
+import { ReconcileApplyDetailModal } from './ReconcileApplyDetailModal';
 import {
   BastTemplateConfig,
   CouponPrintConfig,
@@ -129,6 +130,7 @@ import {
   ScheduleEventItem,
   SptjmTemplateConfig,
   TrashRecordItem,
+  TroubleshootingApplyDetailRecord,
   TroubleshootingReconcileSnapshot,
   UserPermissions,
   WilayahKabKota,
@@ -322,9 +324,14 @@ interface MenuHubViewProps {
   onOpenCreateStandaloneDatabaseKpm?: () => void;
   onBulkRecoverToDatabase?: (kpmIds: string[]) => Promise<void> | void;
   onBulkRejectToArsip?: (kpmIds: string[]) => Promise<void> | void;
-  onBulkAssignToProposal?: (kpmIds: string[], targetProposal: ProposalRecord) => Promise<void> | void;
+  onBulkAssignToProposal?: (
+    kpmIds: string[],
+    targetProposal: ProposalRecord,
+    slotPlacement?: { targetSlotNumber?: number | null; targetItem?: string }
+  ) => Promise<void> | void;
   onBulkPermanentDeleteKpms?: (kpmIds: string[]) => Promise<void> | void;
   reconcileSnapshots?: Record<string, TroubleshootingReconcileSnapshot>;
+  reconcileApplyDetails?: Record<string, TroubleshootingApplyDetailRecord>;
   onApplyTroubleshootingReconciliation?: (params: {
     proposalId: string;
     result: TroubleshootingReconcileResult;
@@ -465,6 +472,7 @@ export function MenuHubView({
   onBulkAssignToProposal,
   onBulkPermanentDeleteKpms,
   reconcileSnapshots = {},
+  reconcileApplyDetails = {},
   onApplyTroubleshootingReconciliation,
   onSyncProposalItemQuotas,
   onApplyExcludeToArsip,
@@ -642,6 +650,15 @@ export function MenuHubView({
     tone: 'teal' | 'amber' | 'rose';
     text: string;
   } | null>(null);
+  const [selectedActivityReconcileEntry, setSelectedActivityReconcileEntry] = useState<{
+    title: string;
+    detail: string;
+    actorName: string;
+    timestamp: string;
+    snapshotId?: string;
+    undoSnapshotId?: string;
+    isUndo?: boolean;
+  } | null>(null);
 
   const unifiedActivityLogs = useMemo(() => {
     interface ActivityTimelineItem {
@@ -655,6 +672,8 @@ export function MenuHubView({
       tahun: string;
       timestamp: string;
       undoSnapshotId?: string;
+      reconcileDetailSnapshotId?: string;
+      isReconcileUndo?: boolean;
     }
 
     const itemsList: ActivityTimelineItem[] = [];
@@ -706,6 +725,7 @@ export function MenuHubView({
           key === 'reconcile_apply' && h.toProposal && activeSnapshotIds.has(h.toProposal)
             ? h.toProposal
             : undefined;
+        const isReconcileEntry = key === 'reconcile_apply' || key === 'reconcile_undo';
         itemsList.push({
           id: `hist-${h.id}`,
           category: meta.category,
@@ -717,6 +737,8 @@ export function MenuHubView({
           tahun: h.tahun || '',
           timestamp: h.timestamp,
           undoSnapshotId: matchingSnapshotId,
+          reconcileDetailSnapshotId: isReconcileEntry ? h.toProposal || undefined : undefined,
+          isReconcileUndo: key === 'reconcile_undo',
         });
       } else {
         const badge =
@@ -3876,12 +3898,14 @@ export function MenuHubView({
         <StandaloneKpmView
           mode="database"
           records={databaseKpmRecords}
+          allRecords={records}
           proposals={proposals}
           items={items}
           pengelolaList={pengelolaList}
           wilayahList={wilayahList}
           reportTemplate={reportTemplate}
           proposalSlotMap={proposalSlotMap}
+          proposalReportMetaMap={proposalReportMetaMap}
           canAdd={canAdd}
           canUpdate={canUpdate}
           canDelete={canDelete}
@@ -3903,12 +3927,14 @@ export function MenuHubView({
         <StandaloneKpmView
           mode="arsip"
           records={archivedRecords}
+          allRecords={records}
           proposals={proposals}
           items={items}
           pengelolaList={pengelolaList}
           wilayahList={wilayahList}
           reportTemplate={reportTemplate}
           proposalSlotMap={proposalSlotMap}
+          proposalReportMetaMap={proposalReportMetaMap}
           canAdd={false}
           canUpdate={canUpdate}
           canDelete={canDelete}
@@ -6113,20 +6139,65 @@ export function MenuHubView({
                       (s) => s.id === entry.undoSnapshotId
                     )
                   : undefined;
+                const isReconcileItem =
+                  entry.badge === 'Apply BAST' ||
+                  entry.badge === 'Undo BAST' ||
+                  Boolean(entry.reconcileDetailSnapshotId);
+
+                const openReconcileModal = () => {
+                  setSelectedActivityReconcileEntry({
+                    title: entry.title,
+                    detail: entry.detail,
+                    actorName: entry.actorName,
+                    timestamp: entry.timestamp,
+                    snapshotId: entry.reconcileDetailSnapshotId,
+                    undoSnapshotId: entry.undoSnapshotId,
+                    isUndo: entry.isReconcileUndo,
+                  });
+                };
+
                 return (
                   <div key={entry.id} className="space-y-1.5 px-4 py-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <span
-                        className={`inline-flex items-center rounded-lg border px-2 py-0.5 text-[10px] font-bold ${toneBadgeClass[entry.tone]}`}
+                    {isReconcileItem ? (
+                      <button
+                        type="button"
+                        onClick={openReconcileModal}
+                        className="group block w-full space-y-1.5 text-left focus:outline-none"
                       >
-                        {entry.badge}
-                      </span>
-                      <span className="text-[10px] font-medium text-slate-400 tabular-nums">
-                        {formatUploadDateTime(entry.timestamp)}
-                      </span>
-                    </div>
-                    <p className="text-xs font-bold text-slate-900">{entry.title}</p>
-                    <p className="text-xs leading-relaxed text-slate-600">{entry.detail}</p>
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            className={`inline-flex items-center rounded-lg border px-2 py-0.5 text-[10px] font-bold ${toneBadgeClass[entry.tone]}`}
+                          >
+                            {entry.badge}
+                          </span>
+                          <div className="flex items-center gap-1">
+                            <span className="text-[10px] font-medium text-slate-400 tabular-nums">
+                              {formatUploadDateTime(entry.timestamp)}
+                            </span>
+                            <ChevronRight className="h-3.5 w-3.5 text-slate-400 transition-transform group-hover:translate-x-0.5 group-hover:text-teal-600" />
+                          </div>
+                        </div>
+                        <p className="text-xs font-bold text-slate-900 underline-offset-2 group-hover:text-teal-700 group-hover:underline">
+                          {entry.title}
+                        </p>
+                        <p className="text-xs leading-relaxed text-slate-600">{entry.detail}</p>
+                      </button>
+                    ) : (
+                      <>
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            className={`inline-flex items-center rounded-lg border px-2 py-0.5 text-[10px] font-bold ${toneBadgeClass[entry.tone]}`}
+                          >
+                            {entry.badge}
+                          </span>
+                          <span className="text-[10px] font-medium text-slate-400 tabular-nums">
+                            {formatUploadDateTime(entry.timestamp)}
+                          </span>
+                        </div>
+                        <p className="text-xs font-bold text-slate-900">{entry.title}</p>
+                        <p className="text-xs leading-relaxed text-slate-600">{entry.detail}</p>
+                      </>
+                    )}
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500">
                         <span>
@@ -6135,16 +6206,28 @@ export function MenuHubView({
                         </span>
                         {entry.tahun && <span>· Tahun {entry.tahun}</span>}
                       </div>
-                      {matchedSnap && onUndoTroubleshootingSnapshot && canUpdate && !isOffline && (
-                        <button
-                          type="button"
-                          onClick={() => setPendingLogUndoSnapshot(matchedSnap)}
-                          className="inline-flex min-h-[30px] items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-900 transition hover:bg-amber-100"
-                        >
-                          <RotateCcw className="h-3.5 w-3.5" />
-                          Batalkan Apply Terakhir
-                        </button>
-                      )}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {isReconcileItem && (
+                          <button
+                            type="button"
+                            onClick={openReconcileModal}
+                            className="inline-flex min-h-[30px] items-center gap-1 rounded-lg border border-teal-200 bg-teal-50 px-2.5 py-1 text-[11px] font-semibold text-teal-800 transition hover:bg-teal-100"
+                          >
+                            <span>Lihat Rincian</span>
+                            <ChevronRight className="h-3 w-3" />
+                          </button>
+                        )}
+                        {matchedSnap && onUndoTroubleshootingSnapshot && canUpdate && !isOffline && (
+                          <button
+                            type="button"
+                            onClick={() => setPendingLogUndoSnapshot(matchedSnap)}
+                            className="inline-flex min-h-[30px] items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-900 transition hover:bg-amber-100"
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" />
+                            Batalkan Apply Terakhir
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
                 );
@@ -6215,6 +6298,49 @@ export function MenuHubView({
             </div>
           </div>
         )}
+
+        {(() => {
+          const resolvedDetail = selectedActivityReconcileEntry
+            ? (selectedActivityReconcileEntry.snapshotId
+                ? reconcileApplyDetails[selectedActivityReconcileEntry.snapshotId]
+                : undefined) ??
+              Object.values(reconcileApplyDetails).find(
+                (d) => d.appliedAt === selectedActivityReconcileEntry.timestamp
+              ) ??
+              null
+            : null;
+          const undoSnap =
+            selectedActivityReconcileEntry?.undoSnapshotId && !selectedActivityReconcileEntry.isUndo
+              ? Object.values(reconcileSnapshots).find(
+                  (s) => s.id === selectedActivityReconcileEntry.undoSnapshotId
+                )
+              : undefined;
+
+          return (
+            <ReconcileApplyDetailModal
+              open={Boolean(selectedActivityReconcileEntry)}
+              detail={resolvedDetail}
+              fallbackTitle={
+                selectedActivityReconcileEntry?.isUndo
+                  ? `Undo Rekonsiliasi BAST · ${selectedActivityReconcileEntry.title}`
+                  : `Apply BAST · ${selectedActivityReconcileEntry?.title || ''}`
+              }
+              fallbackSummary={selectedActivityReconcileEntry?.detail}
+              fallbackTimestamp={selectedActivityReconcileEntry?.timestamp}
+              fallbackActor={selectedActivityReconcileEntry?.actorName}
+              isUndoEntry={Boolean(selectedActivityReconcileEntry?.isUndo)}
+              canUndo={Boolean(undoSnap && onUndoTroubleshootingSnapshot && canUpdate && !isOffline)}
+              onRequestUndo={() => {
+                if (!undoSnap) return;
+                setSelectedActivityReconcileEntry(null);
+                setPendingLogUndoSnapshot(undoSnap);
+              }}
+              records={records}
+              onSelectKpm={onSelectKpm}
+              onClose={() => setSelectedActivityReconcileEntry(null)}
+            />
+          );
+        })()}
       </div>
     );
   }

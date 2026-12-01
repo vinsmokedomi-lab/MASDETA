@@ -33,6 +33,7 @@ import {
   KpmRecord,
   PengelolaProfile,
   ProposalRecord,
+  ProposalReportMetaMap,
   ProposalSlotMap,
   ReportTemplateConfig,
   WilayahKabKota,
@@ -58,12 +59,14 @@ export type StandaloneMode = 'database' | 'arsip';
 interface StandaloneKpmViewProps {
   mode: StandaloneMode;
   records: KpmRecord[];
+  allRecords?: KpmRecord[];
   proposals: ProposalRecord[];
   items: ItemBantuan[];
   pengelolaList: PengelolaProfile[];
   wilayahList?: WilayahKabKota[];
   reportTemplate?: ReportTemplateConfig;
   proposalSlotMap?: ProposalSlotMap;
+  proposalReportMetaMap?: ProposalReportMetaMap;
   canAdd?: boolean;
   canUpdate?: boolean;
   canDelete?: boolean;
@@ -72,7 +75,11 @@ interface StandaloneKpmViewProps {
   onCreateNewStandalone?: () => void;
   onBulkRecoverToDatabase?: (kpmIds: string[]) => Promise<void> | void;
   onBulkRejectToArsip?: (kpmIds: string[]) => Promise<void> | void;
-  onBulkAssignToProposal?: (kpmIds: string[], targetProposal: ProposalRecord) => Promise<void> | void;
+  onBulkAssignToProposal?: (
+    kpmIds: string[],
+    targetProposal: ProposalRecord,
+    slotPlacement?: { targetSlotNumber?: number | null; targetItem?: string }
+  ) => Promise<void> | void;
   onBulkPermanentDelete?: (kpmIds: string[]) => Promise<void> | void;
 }
 
@@ -82,12 +89,14 @@ const NO_KECAMATAN_KEY = '__no_kecamatan__';
 export function StandaloneKpmView({
   mode,
   records,
+  allRecords,
   proposals,
   items,
   pengelolaList,
   wilayahList = INITIAL_WILAYAH_LIST,
   reportTemplate,
   proposalSlotMap = {},
+  proposalReportMetaMap = {},
   canAdd = true,
   canUpdate = true,
   canDelete = true,
@@ -507,11 +516,14 @@ export function StandaloneKpmView({
     }
   };
 
-  const handleAssignProposal = async (targetProposal: ProposalRecord) => {
+  const handleAssignProposal = async (
+    targetProposal: ProposalRecord,
+    slotPlacement?: { targetSlotNumber?: number | null; targetItem?: string }
+  ) => {
     if (!onBulkAssignToProposal || selectedIds.length === 0 || isBusy) return;
     setIsBusy(true);
     try {
-      await onBulkAssignToProposal(selectedIds, targetProposal);
+      await onBulkAssignToProposal(selectedIds, targetProposal, slotPlacement);
       setIsProposalPickerOpen(false);
       setSelectedIds([]);
       setSelectionMode(false);
@@ -1272,10 +1284,22 @@ export function StandaloneKpmView({
       <ProposalPickerModal
         isOpen={isProposalPickerOpen}
         title="Masukkan KPM ke Proposal"
-        subtitle={`Pilih Proposal aktif (Murni / Perubahan) untuk menampung ${selectedIds.length} KPM terpilih dengan status Diterima.`}
+        subtitle={
+          selectedIds.length === 1
+            ? 'Pilih Proposal aktif (Murni / Perubahan), lalu pilih item & nomor urut tujuan.'
+            : `Pilih Proposal aktif (Murni / Perubahan) untuk menampung ${selectedIds.length} KPM terpilih dengan status Diterima.`
+        }
         confirmLabel={`Terima ke Proposal (${selectedIds.length})`}
         proposals={proposals}
-        records={records}
+        records={allRecords ?? records}
+        items={items}
+        proposalSlotMap={proposalSlotMap}
+        proposalReportMetaMap={proposalReportMetaMap}
+        targetRecord={
+          selectedIds.length === 1
+            ? records.find((r) => r.id === selectedIds[0]) ?? null
+            : null
+        }
         wilayahList={wilayahList}
         initialYear={yearFilter !== 'all' && yearFilter !== NO_YEAR_KEY ? yearFilter : 'all'}
         onClose={() => setIsProposalPickerOpen(false)}

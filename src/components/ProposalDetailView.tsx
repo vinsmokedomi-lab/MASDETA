@@ -66,6 +66,7 @@ import {
   ScheduleEventItem,
   SptjmTemplateConfig,
   TrashRecordItem,
+  TroubleshootingApplyDetailRecord,
   TroubleshootingReconcileSnapshot,
   WilayahKabKota,
 } from '../types/kpm';
@@ -115,6 +116,7 @@ import {
   ProposalIntermezzoAlbumEditor,
   normalizeProposalReportAlbum,
 } from './ProposalIntermezzoAlbumEditor';
+import { ReconcileApplyDetailModal } from './ReconcileApplyDetailModal';
 import { isNativeAppPlatform, useIsDesktopWeb } from '../utils/platform';
 import { useOfflineStatus } from '../contexts/OfflineContext';
 
@@ -175,6 +177,7 @@ interface ProposalDetailViewProps {
     slotItem?: string
   ) => void;
   activeReconcileSnapshot?: TroubleshootingReconcileSnapshot | null;
+  reconcileApplyDetails?: Record<string, TroubleshootingApplyDetailRecord>;
   onUndoReconcileSnapshot?: (
     snapshotOrProposalId: string
   ) => Promise<{ ok: boolean; message?: string; warning?: string }>;
@@ -235,6 +238,7 @@ export function ProposalDetailView({
   onCreateForEmptySlot,
   onFillEmptySlotFromDatabase,
   activeReconcileSnapshot = null,
+  reconcileApplyDetails = {},
   onUndoReconcileSnapshot,
   highlightEmptySlots = false,
   onDismissHighlightEmptySlots,
@@ -254,6 +258,8 @@ export function ProposalDetailView({
   const [confirmUndoOpen, setConfirmUndoOpen] = useState(false);
   const [undoBusy, setUndoBusy] = useState(false);
   const [selectedHistoryEntry, setSelectedHistoryEntry] =
+    useState<ProposalKpmHistoryEntry | null>(null);
+  const [selectedReconcileEntry, setSelectedReconcileEntry] =
     useState<ProposalKpmHistoryEntry | null>(null);
   const [absensiModalOpen, setAbsensiModalOpen] = useState(false);
   const [absensiBusy, setAbsensiBusy] = useState(false);
@@ -3822,64 +3828,79 @@ export function ProposalDetailView({
                         return (
                           <div
                             key={entry.id}
-                            className={`flex items-start gap-3 px-4 py-3 ${
-                              matchingActiveApply ? 'bg-amber-50/40' : ''
+                            className={`px-4 py-3 transition-colors ${
+                              matchingActiveApply ? 'bg-amber-50/40' : 'hover:bg-slate-50/90'
                             }`}
                           >
-                            <div
-                              className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
-                                isReconcileApply
-                                  ? 'bg-teal-50 text-teal-700'
-                                  : 'bg-amber-50 text-amber-700'
-                              }`}
+                            <button
+                              type="button"
+                              onClick={() => setSelectedReconcileEntry(entry)}
+                              className="group flex w-full items-start gap-3 text-left focus:outline-none"
                             >
-                              {isReconcileApply ? (
-                                <Wrench className="h-4 w-4" />
-                              ) : (
-                                <RotateCcw className="h-4 w-4" />
-                              )}
-                            </div>
-
-                            <div className="min-w-0 flex-1">
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <p className="text-sm font-semibold text-slate-900">
-                                  {isReconcileApply
-                                    ? 'Troubleshooting & Rekonsiliasi BAST Dinas'
-                                    : 'Undo Rekonsiliasi BAST Dinas'}
-                                </p>
-                                <span
-                                  className={`shrink-0 text-xs font-semibold ${
-                                    isReconcileApply ? 'text-teal-700' : 'text-amber-700'
-                                  }`}
-                                >
-                                  {isReconcileApply ? 'Apply BAST' : 'Dibatalkan'}
-                                </span>
+                              <div
+                                className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
+                                  isReconcileApply
+                                    ? 'bg-teal-50 text-teal-700'
+                                    : 'bg-amber-50 text-amber-700'
+                                }`}
+                              >
+                                {isReconcileApply ? (
+                                  <Wrench className="h-4 w-4" />
+                                ) : (
+                                  <RotateCcw className="h-4 w-4" />
+                                )}
                               </div>
-                              <p className="mt-0.5 text-xs leading-relaxed text-slate-600">
-                                {entry.kpmName}
-                              </p>
-                              <p className="mt-1 text-xs text-slate-500 tabular-nums">
-                                {formatUploadDateTime(entry.timestamp)} · Oleh {entry.actorName}
-                              </p>
-                              {matchingActiveApply && onUndoReconcileSnapshot && (
-                                <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                                  <button
-                                    type="button"
-                                    disabled={
-                                      isOffline ||
-                                      !canUpdate ||
-                                      proposal.status === 'locked' ||
-                                      undoBusy
-                                    }
-                                    onClick={() => setConfirmUndoOpen(true)}
-                                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-amber-600 px-3 text-xs font-bold text-white transition-colors hover:bg-amber-700 disabled:cursor-not-allowed disabled:opacity-50"
-                                  >
-                                    <RotateCcw className="h-3.5 w-3.5" />
-                                    <span>Batalkan Apply (Undo)</span>
-                                  </button>
+
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <p className="text-sm font-semibold text-slate-900 underline-offset-2 group-hover:text-teal-700 group-hover:underline">
+                                    {isReconcileApply
+                                      ? 'Troubleshooting & Rekonsiliasi BAST Dinas'
+                                      : 'Undo Rekonsiliasi BAST Dinas'}
+                                  </p>
+                                  <div className="flex shrink-0 items-center gap-1">
+                                    <span
+                                      className={`text-xs font-semibold ${
+                                        isReconcileApply ? 'text-teal-700' : 'text-amber-700'
+                                      }`}
+                                    >
+                                      {isReconcileApply ? 'Apply BAST' : 'Dibatalkan'}
+                                    </span>
+                                    <ChevronRight className="h-3.5 w-3.5 text-slate-400 transition-transform group-hover:translate-x-0.5 group-hover:text-teal-600" />
+                                  </div>
                                 </div>
-                              )}
-                            </div>
+                                <p className="mt-0.5 text-xs leading-relaxed text-slate-600">
+                                  {entry.kpmName}
+                                </p>
+                                <div className="mt-1 flex flex-wrap items-center justify-between gap-1.5">
+                                  <p className="text-xs text-slate-500 tabular-nums">
+                                    {formatUploadDateTime(entry.timestamp)} · Oleh {entry.actorName}
+                                  </p>
+                                  <span className="text-[11px] font-semibold text-teal-700">
+                                    Ketuk untuk lihat rincian pergeseran
+                                  </span>
+                                </div>
+                              </div>
+                            </button>
+
+                            {matchingActiveApply && onUndoReconcileSnapshot && (
+                              <div className="mt-2.5 flex flex-wrap items-center gap-2 pl-11">
+                                <button
+                                  type="button"
+                                  disabled={
+                                    isOffline ||
+                                    !canUpdate ||
+                                    proposal.status === 'locked' ||
+                                    undoBusy
+                                  }
+                                  onClick={() => setConfirmUndoOpen(true)}
+                                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-amber-600 px-3 text-xs font-bold text-white transition-colors hover:bg-amber-700 disabled:cursor-not-allowed disabled:opacity-50"
+                                >
+                                  <RotateCcw className="h-3.5 w-3.5" />
+                                  <span>Batalkan Apply (Undo)</span>
+                                </button>
+                              </div>
+                            )}
                           </div>
                         );
                       }
@@ -6122,7 +6143,7 @@ export function ProposalDetailView({
                   <p className="mt-1 text-[10.5px] text-slate-500">
                     Kolom: NO · NAMA · NIK · ALAMAT · TANDA TANGAN
                     {absensiVariant === 'makan_minum'
-                      ? ' · + Blok YANG MENYERAHKAN & NIP di akhir'
+                      ? ' · Otomatis s/d No. 70 + Blok YANG MENYERAHKAN & NIP di akhir'
                       : ' · Tanpa tanda tangan Yang Menyerahkan'}
                   </p>
                 </div>
@@ -6152,6 +6173,11 @@ export function ProposalDetailView({
                       onChange={(e) => setAbsensiExtraBlankRows(e.target.value)}
                       className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none tabular-nums"
                     />
+                    {absensiVariant === 'makan_minum' && (
+                      <p className="mt-1 text-[10px] text-slate-500">
+                        Otomatis terisi s/d No. 70
+                      </p>
+                    )}
                   </div>
                 </div>
 
@@ -6424,6 +6450,56 @@ export function ProposalDetailView({
             : undefined
         }
       />
+
+      {(() => {
+        const resolvedDetail = selectedReconcileEntry
+          ? (selectedReconcileEntry.toProposal
+              ? reconcileApplyDetails[selectedReconcileEntry.toProposal]
+              : undefined) ??
+            Object.values(reconcileApplyDetails).find(
+              (d) =>
+                d.proposalId === proposal.id &&
+                d.appliedAt === selectedReconcileEntry.timestamp
+            ) ??
+            null
+          : null;
+        const canUndoSelected = Boolean(
+          selectedReconcileEntry &&
+            selectedReconcileEntry.registerCode === 'ACTLOG::reconcile_apply' &&
+            activeReconcileSnapshot &&
+            activeReconcileSnapshot.proposalId === proposal.id &&
+            (selectedReconcileEntry.toProposal === activeReconcileSnapshot.id ||
+              selectedReconcileEntry.timestamp === activeReconcileSnapshot.appliedAt) &&
+            onUndoReconcileSnapshot &&
+            !isOffline &&
+            canUpdate &&
+            proposal.status !== 'locked'
+        );
+
+        return (
+          <ReconcileApplyDetailModal
+            open={Boolean(selectedReconcileEntry)}
+            detail={resolvedDetail}
+            fallbackTitle={
+              selectedReconcileEntry?.registerCode === 'ACTLOG::reconcile_undo'
+                ? 'Undo Rekonsiliasi BAST Dinas'
+                : 'Troubleshooting & Rekonsiliasi BAST Dinas'
+            }
+            fallbackSummary={selectedReconcileEntry?.kpmName}
+            fallbackTimestamp={selectedReconcileEntry?.timestamp}
+            fallbackActor={selectedReconcileEntry?.actorName}
+            isUndoEntry={selectedReconcileEntry?.registerCode === 'ACTLOG::reconcile_undo'}
+            canUndo={canUndoSelected}
+            onRequestUndo={() => {
+              setSelectedReconcileEntry(null);
+              setConfirmUndoOpen(true);
+            }}
+            records={records}
+            onSelectKpm={onSelectKpm}
+            onClose={() => setSelectedReconcileEntry(null)}
+          />
+        );
+      })()}
 
       {/* Modal Atur Kuota Item Proposal */}
       {isItemQuotaModalOpen && (

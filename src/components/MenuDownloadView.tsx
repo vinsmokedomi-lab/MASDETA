@@ -6086,7 +6086,7 @@ export function MenuDownloadView({
                         Pratinjau Format ({absensiVariant === 'makan_minum' ? 'Daftar Makan & Minum' : 'Daftar Hadir'})
                       </span>
                       <span className="rounded bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-600 border border-slate-200">
-                        F4 Portrait · 216 × 330 mm
+                        F4 Portrait · 216 × 330 mm{absensiVariant === 'makan_minum' ? ' · Auto s/d No. 70' : ''}
                       </span>
                     </div>
 
@@ -6150,7 +6150,9 @@ export function MenuDownloadView({
                         className="min-h-[38px] w-full rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-800 focus:border-teal-600 focus:outline-none tabular-nums"
                       />
                       <p className="mt-1 text-[10px] text-slate-500">
-                        Tambah nomor urut kosong di akhir tabel (cth: 4 baris ekstra = 67–70)
+                        {absensiVariant === 'makan_minum'
+                          ? 'Khusus Makan & Minum otomatis menambah baris kosong s/d No. 70 (isi jika butuh >70).'
+                          : 'Tambah nomor urut kosong di akhir tabel (cth: 4 baris ekstra = 67–70)'}
                       </p>
                     </div>
 

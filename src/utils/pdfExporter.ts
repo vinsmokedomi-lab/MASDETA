@@ -7575,6 +7575,7 @@ export async function exportAbsensiDinsosToPdf(
       body: rows.length > 0 ? rows : [['01', '', '', '']],
       theme: 'grid',
       showHead: 'everyPage',
+      rowPageBreak: 'avoid',
       styles: {
         font: 'helvetica',
         fontSize: 10,
@@ -7964,6 +7965,7 @@ export async function exportProposalChangeRecapToPdf(
     body: bodyRows,
     theme: 'grid',
     showHead: 'everyPage',
+    rowPageBreak: 'avoid',
     styles: {
       font: 'helvetica',
       fontSize: 8.2,
@@ -8289,8 +8291,10 @@ export async function exportAbsenDinasPesertaToPdf(
 
     const lastNum =
       mergedSlots.length > 0 ? mergedSlots[mergedSlots.length - 1].slotNumber : 0;
-    for (let e = 1; e <= extraCount; e += 1) {
-      rows.push([String(lastNum + e), '', '', '', '']);
+    const minMakanMinumEnd = variant === 'makan_minum' ? 70 : 0;
+    const targetEndNum = Math.max(minMakanMinumEnd, lastNum + extraCount);
+    for (let nextNum = lastNum + 1; nextNum <= targetEndNum; nextNum += 1) {
+      rows.push([String(nextNum), '', '', '', '']);
     }
     if (rows.length === 0) {
       rows.push(['1', '', '', '', '']);
@@ -8327,6 +8331,7 @@ export async function exportAbsenDinasPesertaToPdf(
       body: rows,
       theme: 'grid',
       showHead: 'firstPage',
+      rowPageBreak: 'avoid',
       styles: {
         font: 'times',
         fontSize: 8.5,
@@ -8751,6 +8756,7 @@ export async function exportAbsenArsipToPdf(
       body: rows,
       theme: 'grid',
       showHead: 'everyPage',
+      rowPageBreak: 'avoid',
       styles: {
         font: 'times',
         fontSize: 9.5,

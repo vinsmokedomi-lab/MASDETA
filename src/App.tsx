@@ -144,6 +144,8 @@ import {
   SlotRemovalMode,
   SptjmTemplateConfig,
   TrashRecordItem,
+  TroubleshootingApplyDetailRecord,
+  TroubleshootingApplyQuotaChangeItem,
   TroubleshootingKpmPreApplyState,
   TroubleshootingReconcileSnapshot,
   UserPermissions,
@@ -152,6 +154,10 @@ import {
   WilayahKabKota,
   resolveScheduleBookId,
 } from './types/kpm';
+import {
+  buildSlotShiftAuditLogs,
+  buildTroubleshootingApplyDetail,
+} from './utils/reconcileApplyDetailBuilder';
 import {
   ProposalQuotaDiscrepancyItem,
   TroubleshootingReconcileResult,
@@ -169,6 +175,7 @@ import {
 } from './utils/pdfFormatHelpers';
 import {
   assignKpmToProposalSlot,
+  buildMergedProposalSlots,
   clearSampleRecordsOnce,
   collapseKpmSlotsInMap,
   diffKpmRecordChanges,
@@ -188,7 +195,7 @@ import {
   loadProposalHistory,
   loadProposals,
   loadWilayahList,
-  moveProposalSlotDirection,
+  moveProposalSlotToIndex,
   normalizeKpmRouting,
   normalizeSubItemKey,
   recalculateProposalRegisterCodes,
@@ -1016,6 +1023,26 @@ export default function App() {
     reconcileSnapshots
   );
   reconcileSnapshotsRef.current = reconcileSnapshots;
+  const [reconcileApplyDetails, setReconcileApplyDetails] = useState<
+    Record<string, TroubleshootingApplyDetailRecord>
+  >(() => {
+    try {
+      const raw = localStorage.getItem('masdeta_slice_masdeta_reconcile_apply_details_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return parsed as Record<string, TroubleshootingApplyDetailRecord>;
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return {};
+  });
+  const reconcileApplyDetailsRef = useRef<Record<string, TroubleshootingApplyDetailRecord>>(
+    reconcileApplyDetails
+  );
+  reconcileApplyDetailsRef.current = reconcileApplyDetails;
   const [proposalChangeLogs, setProposalChangeLogs] = useState<ProposalChangeLogEntry[]>(() => {
     try {
       const raw = localStorage.getItem('masdeta_slice_masdeta_proposal_changes_v1');
@@ -2401,14 +2428,28 @@ export default function App() {
           }
           setTrashBin(activeTrash);
         } else if (slice === 'reconcile') {
-          const fetched = await fetchAppStateSlice<Record<string, TroubleshootingReconcileSnapshot>>(
-            'masdeta_reconcile_snapshots_v1',
-            {}
-          );
+          const [fetchedSnapshots, fetchedDetails] = await Promise.all([
+            fetchAppStateSlice<Record<string, TroubleshootingReconcileSnapshot>>(
+              'masdeta_reconcile_snapshots_v1',
+              {}
+            ),
+            fetchAppStateSlice<Record<string, TroubleshootingApplyDetailRecord>>(
+              'masdeta_reconcile_apply_details_v1',
+              {}
+            ),
+          ]);
           const safeSnapshots =
-            fetched && typeof fetched === 'object' && !Array.isArray(fetched) ? fetched : {};
+            fetchedSnapshots && typeof fetchedSnapshots === 'object' && !Array.isArray(fetchedSnapshots)
+              ? fetchedSnapshots
+              : {};
           reconcileSnapshotsRef.current = safeSnapshots;
           setReconcileSnapshots(safeSnapshots);
+          const safeDetails =
+            fetchedDetails && typeof fetchedDetails === 'object' && !Array.isArray(fetchedDetails)
+              ? fetchedDetails
+              : {};
+          reconcileApplyDetailsRef.current = safeDetails;
+          setReconcileApplyDetails(safeDetails);
         } else if (slice === 'rab') {
           const res = await fetchProposalRabConfigsFromSupabase();
           if (res?.map && typeof res.map === 'object') setProposalRabMap(res.map);
@@ -4203,7 +4244,11 @@ export default function App() {
     if (activeTab === 'menu' && menuSection === 'sampah') {
       void ensureLazySliceLoaded('trash');
     }
-    if (activeTab === 'menu' && menuSection === 'troubleshooting') {
+    if (
+      subView === 'proposal-detail' ||
+      subView === 'proposal-history' ||
+      (activeTab === 'menu' && (menuSection === 'troubleshooting' || menuSection === 'activity'))
+    ) {
       void ensureLazySliceLoaded('reconcile');
     }
     if (
@@ -4838,6 +4883,46 @@ export default function App() {
           previousRecord.validasi !== 'accepted' ||
           Boolean(targetSlotNumber));
 
+      const prevEditedSlotNum =
+        previousRecord &&
+        previousRecord.validasi === 'accepted' &&
+        Boolean(previousRecord.proposal?.trim())
+          ? getKpmSlotNumberInProposal(
+              previousRecord,
+              records,
+              proposals,
+              items,
+              wilayahList,
+              proposalSlotMapRef.current
+            )
+          : null;
+      const beforeCollapsePrevPropMerged =
+        leftPreviousProposal && previousRecord && oldSlotHandling === 'collapse'
+          ? buildMergedProposalSlots({
+              groupRecords: records.filter(
+                (r) =>
+                  r.validasi === 'accepted' &&
+                  getProposalSlotKey(r.proposalId, r.proposal, r.tahun, proposals) ===
+                    getProposalSlotKey(
+                      previousRecord.proposalId,
+                      previousRecord.proposal,
+                      previousRecord.tahun,
+                      proposals
+                    )
+              ),
+              slotState: resolveProposalSlotStateForGroup(
+                proposalSlotMapRef.current,
+                previousRecord.proposalId,
+                previousRecord.proposal,
+                previousRecord.tahun,
+                proposals
+              ).state,
+              proposals,
+              catalog: items,
+              wilayahList,
+            })
+          : [];
+
       const nextRecords = recalculateProposalRegisterCodes(
         mapped,
         proposals,
@@ -4845,6 +4930,121 @@ export default function App() {
         wilayahList,
         nextSlotMap
       );
+
+      const editedUpdatedRec = nextRecords.find((r) => r.id === editingId);
+      const nextEditedSlotNum =
+        editedUpdatedRec &&
+        editedUpdatedRec.validasi === 'accepted' &&
+        Boolean(editedUpdatedRec.proposal?.trim())
+          ? getKpmSlotNumberInProposal(
+              editedUpdatedRec,
+              nextRecords,
+              proposals,
+              items,
+              wilayahList,
+              nextSlotMap
+            )
+          : null;
+
+      if (previousRecord) {
+        const slotShiftedOnEdit =
+          (prevEditedSlotNum !== null &&
+            nextEditedSlotNum !== null &&
+            prevEditedSlotNum !== nextEditedSlotNum) ||
+          (prevEditedSlotNum === null && nextEditedSlotNum !== null) ||
+          (prevEditedSlotNum !== null && nextEditedSlotNum === null);
+        if (slotShiftedOnEdit) {
+          const pad2 = (n: number) => String(n).padStart(2, '0');
+          const beforeSlotDesc =
+            prevEditedSlotNum !== null
+              ? `${previousRecord.proposal || 'Proposal'} · No. ${pad2(prevEditedSlotNum)} · Item ${previousRecord.item || '-'}`
+              : previousRecord.validasi === 'rejected'
+                ? 'Arsip Berkas Ditolak'
+                : 'Database KPM';
+          const afterSlotDesc =
+            nextEditedSlotNum !== null
+              ? `${normalizedValues.proposal || 'Proposal'} · No. ${pad2(nextEditedSlotNum)} · Item ${normalizedValues.item || '-'}`
+              : normalizedValues.validasi === 'rejected'
+                ? 'Arsip Berkas Ditolak'
+                : 'Database KPM';
+          const slotChangeItem = {
+            field: 'Nomor Urut di Proposal',
+            before: beforeSlotDesc,
+            after: afterSlotDesc,
+          };
+          const existingEditLogIdx = nextAuditLogs.findIndex(
+            (l) => l.kpmId === editingId && l.timestamp === now && l.action === 'updated'
+          );
+          if (existingEditLogIdx >= 0) {
+            nextAuditLogs = nextAuditLogs.map((l, idx) =>
+              idx === existingEditLogIdx
+                ? { ...l, changes: [...l.changes, slotChangeItem] }
+                : l
+            );
+          } else {
+            nextAuditLogs = [
+              {
+                id: `audit-upd-slot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                kpmId: editingId,
+                action: 'updated',
+                actorName: currentActor.nama,
+                actorEmail: currentActor.email,
+                timestamp: now,
+                proposal:
+                  normalizedValues.proposal ||
+                  (normalizedValues.validasi === 'rejected'
+                    ? 'Arsip Berkas Ditolak'
+                    : 'Database KPM'),
+                tahun: normalizedValues.tahun || '',
+                changes: [slotChangeItem],
+              },
+              ...nextAuditLogs,
+            ];
+          }
+        }
+      }
+
+      const collapseSiblingShiftIds = new Set<string>();
+      if (
+        leftPreviousProposal &&
+        previousRecord &&
+        oldSlotHandling === 'collapse' &&
+        beforeCollapsePrevPropMerged.length > 0
+      ) {
+        const prevPropKey = getProposalSlotKey(
+          previousRecord.proposalId,
+          previousRecord.proposal,
+          previousRecord.tahun,
+          proposals
+        );
+        const afterPrevPropMerged = buildMergedProposalSlots({
+          groupRecords: nextRecords.filter(
+            (r) =>
+              r.validasi === 'accepted' &&
+              getProposalSlotKey(r.proposalId, r.proposal, r.tahun, proposals) === prevPropKey
+          ),
+          slotState: nextSlotMap[prevPropKey],
+          proposals,
+          catalog: items,
+          wilayahList,
+        });
+        const { auditLogs: siblingShiftLogs, shiftedKpmIds } = buildSlotShiftAuditLogs({
+          proposalName: previousRecord.proposal,
+          tahun: previousRecord.tahun || '',
+          beforeMerged: beforeCollapsePrevPropMerged,
+          afterMerged: afterPrevPropMerged,
+          fieldLabel: 'Nomor Urut di Proposal',
+          reasonSuffix: `Pergeseran setelah ${previousRecord.nama} dipindahkan`,
+          actorName: currentActor.nama,
+          actorEmail: currentActor.email,
+          timestamp: now,
+          excludeKpmIds: new Set([editingId]),
+        });
+        if (siblingShiftLogs.length > 0) {
+          nextAuditLogs = [...siblingShiftLogs, ...nextAuditLogs];
+          shiftedKpmIds.forEach((sid) => collapseSiblingShiftIds.add(sid));
+        }
+      }
 
       const editChangeLogs: ProposalChangeLogEntry[] = [];
       if (leftPreviousProposal && previousRecord && oldSlotHandling !== 'collapse') {
@@ -5085,7 +5285,10 @@ export default function App() {
 
       const prevById = new Map(records.map((r) => [r.id, r]));
       const affectedRecords = nextRecords.filter(
-        (r) => r.id === editingId || prevById.get(r.id)?.registerCode !== r.registerCode
+        (r) =>
+          r.id === editingId ||
+          collapseSiblingShiftIds.has(r.id) ||
+          prevById.get(r.id)?.registerCode !== r.registerCode
       );
       const affectedRecordsForRemote = affectedRecords.map((r) =>
         r.id === editingId
@@ -5097,8 +5300,10 @@ export default function App() {
           ? { ...r, documents: sanitizeDocumentsForRemoteSync(r.id, r.documents) }
           : r
       );
-      const addedLogs =
-        nextAuditLogs.length > kpmAuditLogs.length ? [nextAuditLogs[0]] : [];
+      const addedLogs = nextAuditLogs.slice(
+        0,
+        Math.max(0, nextAuditLogs.length - kpmAuditLogs.length)
+      );
       const addedHistory = nextProposalHistory.slice(
         0,
         Math.max(0, nextProposalHistory.length - proposalHistory.length)
@@ -5621,6 +5826,29 @@ export default function App() {
 
     const wasInAcceptedProposal =
       target.validasi === 'accepted' && Boolean(target.proposal?.trim());
+    const targetPropKey = wasInAcceptedProposal
+      ? getProposalSlotKey(target.proposalId, target.proposal, target.tahun, proposals)
+      : '';
+    const beforeCollapseMerged =
+      wasInAcceptedProposal && slotHandling === 'collapse' && targetPropKey
+        ? buildMergedProposalSlots({
+            groupRecords: records.filter(
+              (r) =>
+                r.validasi === 'accepted' &&
+                getProposalSlotKey(r.proposalId, r.proposal, r.tahun, proposals) === targetPropKey
+            ),
+            slotState: resolveProposalSlotStateForGroup(
+              proposalSlotMapRef.current,
+              target.proposalId,
+              target.proposal,
+              target.tahun,
+              proposals
+            ).state,
+            proposals,
+            catalog: items,
+            wilayahList,
+          })
+        : [];
     const nextSlotMap = wasInAcceptedProposal
       ? slotHandling === 'collapse'
         ? collapseKpmSlotsInMap(
@@ -5643,7 +5871,7 @@ export default function App() {
 
     const nextHistory =
       removedHistory.length > 0 ? [...removedHistory, ...proposalHistory] : proposalHistory;
-    const nextLogs = kpmAuditLogs.filter((l) => l.kpmId !== id);
+    let nextLogs = kpmAuditLogs.filter((l) => l.kpmId !== id);
     const remainingRecords = records.filter((r) => r.id !== id);
     const nextRecords = mergeBastIntoRecords(
       recalculateProposalRegisterCodes(
@@ -5655,6 +5883,36 @@ export default function App() {
       ),
       kpmBastMapRef.current
     );
+
+    const siblingShiftLogsResult =
+      beforeCollapseMerged.length > 0 && targetPropKey
+        ? buildSlotShiftAuditLogs({
+            proposalName: target.proposal,
+            tahun: target.tahun || prop?.tahun || '',
+            beforeMerged: beforeCollapseMerged,
+            afterMerged: buildMergedProposalSlots({
+              groupRecords: nextRecords.filter(
+                (r) =>
+                  r.validasi === 'accepted' &&
+                  getProposalSlotKey(r.proposalId, r.proposal, r.tahun, proposals) ===
+                    targetPropKey
+              ),
+              slotState: nextSlotMap[targetPropKey],
+              proposals,
+              catalog: items,
+              wilayahList,
+            }),
+            fieldLabel: 'Nomor Urut di Proposal',
+            reasonSuffix: `Pergeseran setelah penghapusan ${target.nama}`,
+            actorName: currentActor.nama,
+            actorEmail: currentActor.email,
+            timestamp: now,
+            excludeKpmIds: new Set([id]),
+          })
+        : { auditLogs: [] as KpmAuditLogEntry[], shiftedKpmIds: new Set<string>() };
+    if (siblingShiftLogsResult.auditLogs.length > 0) {
+      nextLogs = [...siblingShiftLogsResult.auditLogs, ...nextLogs];
+    }
 
     const vacatedSlotNumber = wasInAcceptedProposal
       ? getKpmSlotNumberInProposal(
@@ -5697,7 +5955,9 @@ export default function App() {
 
     const prevById = new Map(records.map((r) => [r.id, r]));
     const updatedRecordsInProposal = nextRecords.filter(
-      (r) => prevById.get(r.id)?.registerCode !== r.registerCode
+      (r) =>
+        siblingShiftLogsResult.shiftedKpmIds.has(r.id) ||
+        prevById.get(r.id)?.registerCode !== r.registerCode
     );
 
     if (supabaseReadyRef.current) {
@@ -5708,6 +5968,7 @@ export default function App() {
             updatedRecordsInProposal,
             proposals,
             pengelolaList,
+            auditLogs: siblingShiftLogsResult.auditLogs,
             historyEntries: removedHistory,
           }),
         'Gagal menghapus KPM permanen dari Supabase'
@@ -6502,7 +6763,14 @@ export default function App() {
     status: ValidationStatus,
     targetProposalId?: string,
     slotHandling: SlotRemovalMode = 'vacate',
-    optionsOrReason?: string | { skipPermissionCheck?: boolean; reason?: string }
+    optionsOrReason?:
+      | string
+      | {
+          skipPermissionCheck?: boolean;
+          reason?: string;
+          targetSlotNumber?: number | null;
+          targetItem?: string;
+        }
   ) => {
     const options =
       typeof optionsOrReason === 'string'
@@ -6521,7 +6789,12 @@ export default function App() {
       status === 'accepted'
         ? !targetProposalId || target.proposalId === targetProposalId
         : !target.proposal?.trim();
-    if (target.validasi === status && sameContainer) {
+    if (
+      target.validasi === status &&
+      sameContainer &&
+      !options?.targetSlotNumber &&
+      !options?.targetItem
+    ) {
       return;
     }
 
@@ -6584,11 +6857,36 @@ export default function App() {
         ? cleanTargetTahun || nextProp.tahun
         : '';
 
+    const prevSlotNumBeforeMove =
+      target.validasi === 'accepted' && Boolean(target.proposal?.trim())
+        ? getKpmSlotNumberInProposal(
+            target,
+            records,
+            proposals,
+            items,
+            wilayahList,
+            proposalSlotMapRef.current
+          )
+        : null;
     const prevPlaceLabel =
-      target.proposal ||
-      (target.validasi === 'rejected' ? 'Arsip Berkas Ditolak' : 'Database KPM');
+      target.proposal
+        ? prevSlotNumBeforeMove !== null
+          ? `${target.proposal} · No. ${String(prevSlotNumBeforeMove).padStart(2, '0')} · Item ${target.item || '-'}`
+          : target.proposal
+        : target.validasi === 'rejected'
+          ? 'Arsip Berkas Ditolak'
+          : 'Database KPM';
     const nextPlaceLabel =
       nextProposalName || (status === 'rejected' ? 'Arsip Berkas Ditolak' : 'Database KPM');
+
+    const nextItemForAccepted =
+      status === 'accepted' && options?.targetItem?.trim()
+        ? options.targetItem.trim()
+        : target.item;
+    const isItemChangedOnAccept =
+      status === 'accepted' &&
+      Boolean(nextItemForAccepted) &&
+      (nextItemForAccepted || '').trim().toUpperCase() !== (target.item || '').trim().toUpperCase();
 
     const auditChanges: KpmAuditLogEntry['changes'] = [
       {
@@ -6597,11 +6895,11 @@ export default function App() {
         after: formatValidationLabel(status),
       },
     ];
-    if (prevPlaceLabel !== nextPlaceLabel) {
+    if (isItemChangedOnAccept) {
       auditChanges.push({
-        field: 'Penempatan',
-        before: prevPlaceLabel,
-        after: nextPlaceLabel,
+        field: 'Item Bantuan',
+        before: target.item || '-',
+        after: nextItemForAccepted,
       });
     }
     if (cleanReason) {
@@ -6612,7 +6910,7 @@ export default function App() {
       });
     }
 
-    const statusAudit: KpmAuditLogEntry = {
+    const baseStatusAudit: KpmAuditLogEntry = {
       id: `audit-st-${Date.now()}`,
       kpmId: target.id,
       action: 'status_changed',
@@ -6664,6 +6962,9 @@ export default function App() {
             proposalId: nextProposalId,
             proposal: nextProposalName,
             tahun: nextTahun,
+            ...(isItemChangedOnAccept
+              ? { item: nextItemForAccepted, subItemDeliveries: {} }
+              : {}),
             kabKota: dom.kabKota,
             kecamatan: dom.kecamatan,
             kelurahan: dom.kelurahan,
@@ -6676,6 +6977,31 @@ export default function App() {
       target.validasi === 'accepted' &&
       Boolean(target.proposal?.trim()) &&
       (status !== 'accepted' || nextProposalName !== target.proposal || nextTahun !== target.tahun);
+    const prevPropKeyForCollapse =
+      isLeavingPrevProp && slotHandling === 'collapse'
+        ? getProposalSlotKey(target.proposalId, target.proposal, target.tahun, proposals)
+        : '';
+    const beforeCollapsePrevMerged =
+      prevPropKeyForCollapse
+        ? buildMergedProposalSlots({
+            groupRecords: records.filter(
+              (r) =>
+                r.validasi === 'accepted' &&
+                getProposalSlotKey(r.proposalId, r.proposal, r.tahun, proposals) ===
+                  prevPropKeyForCollapse
+            ),
+            slotState: resolveProposalSlotStateForGroup(
+              proposalSlotMapRef.current,
+              target.proposalId,
+              target.proposal,
+              target.tahun,
+              proposals
+            ).state,
+            proposals,
+            catalog: items,
+            wilayahList,
+          })
+        : [];
     if (isLeavingPrevProp) {
       nextSlotMap =
         slotHandling === 'collapse'
@@ -6696,14 +7022,18 @@ export default function App() {
               wilayahList
             );
     }
-    if (status === 'accepted' && nextProp && (target.validasi !== 'accepted' || isLeavingPrevProp)) {
+    if (
+      status === 'accepted' &&
+      nextProp &&
+      (target.validasi !== 'accepted' || isLeavingPrevProp || Boolean(options?.targetSlotNumber))
+    ) {
       nextSlotMap = assignKpmToProposalSlot(
         nextSlotMap,
         nextProp.id,
         nextProp.namaProposal,
         nextTahun,
         id,
-        null,
+        options?.targetSlotNumber ?? null,
         mapped,
         proposals,
         items,
@@ -6715,19 +7045,75 @@ export default function App() {
       recalculateProposalRegisterCodes(mapped, proposals, items, wilayahList, nextSlotMap),
       kpmBastMapRef.current
     );
-    const nextLogs = [statusAudit, ...kpmAuditLogs];
+
+    const updatedTargetAfterStatus = nextRecords.find((r) => r.id === id);
+    const assignedSlotAfterStatus =
+      status === 'accepted' && updatedTargetAfterStatus && nextProp
+        ? getKpmSlotNumberInProposal(
+            updatedTargetAfterStatus,
+            nextRecords,
+            proposals,
+            items,
+            wilayahList,
+            nextSlotMap
+          )
+        : null;
+    const resolvedNextPlaceWithSlot =
+      status === 'accepted' && nextProposalName
+        ? assignedSlotAfterStatus !== null
+          ? `${nextProposalName} · No. ${String(assignedSlotAfterStatus).padStart(2, '0')} · Item ${nextItemForAccepted || '-'}`
+          : nextProposalName
+        : nextPlaceLabel;
+
+    const statusAudit: KpmAuditLogEntry = {
+      ...baseStatusAudit,
+      changes: [
+        baseStatusAudit.changes[0],
+        ...(prevPlaceLabel !== resolvedNextPlaceWithSlot
+          ? [
+              {
+                field: 'Penempatan',
+                before: prevPlaceLabel,
+                after: resolvedNextPlaceWithSlot,
+              },
+            ]
+          : []),
+        ...baseStatusAudit.changes.slice(1),
+      ],
+    };
+
+    const collapseShiftResult =
+      beforeCollapsePrevMerged.length > 0 && prevPropKeyForCollapse
+        ? buildSlotShiftAuditLogs({
+            proposalName: target.proposal,
+            tahun: target.tahun || currentProp?.tahun || '',
+            beforeMerged: beforeCollapsePrevMerged,
+            afterMerged: buildMergedProposalSlots({
+              groupRecords: nextRecords.filter(
+                (r) =>
+                  r.validasi === 'accepted' &&
+                  getProposalSlotKey(r.proposalId, r.proposal, r.tahun, proposals) ===
+                    prevPropKeyForCollapse
+              ),
+              slotState: nextSlotMap[prevPropKeyForCollapse],
+              proposals,
+              catalog: items,
+              wilayahList,
+            }),
+            fieldLabel: 'Nomor Urut di Proposal',
+            reasonSuffix: `Pergeseran setelah ${target.nama} dipindahkan`,
+            actorName: currentActor.nama,
+            actorEmail: currentActor.email,
+            timestamp: now,
+            excludeKpmIds: new Set([id]),
+          })
+        : { auditLogs: [] as KpmAuditLogEntry[], shiftedKpmIds: new Set<string>() };
+
+    const addedStatusAuditLogs = [statusAudit, ...collapseShiftResult.auditLogs];
+    const nextLogs = [...addedStatusAuditLogs, ...kpmAuditLogs];
     const nextHistory = addedHist.length > 0 ? [...addedHist, ...proposalHistory] : proposalHistory;
 
-    const prevSlotNum = isLeavingPrevProp
-      ? getKpmSlotNumberInProposal(
-          target,
-          records,
-          proposals,
-          items,
-          wilayahList,
-          proposalSlotMapRef.current
-        )
-      : null;
+    const prevSlotNum = prevSlotNumBeforeMove;
 
     if (nextSlotMap !== proposalSlotMapRef.current) {
       persistProposalSlotMap(nextSlotMap, nextRecords);
@@ -6782,7 +7168,10 @@ export default function App() {
 
     const prevById = new Map(records.map((r) => [r.id, r]));
     const changedRecords = nextRecords.filter(
-      (r) => r.id === id || prevById.get(r.id)?.registerCode !== r.registerCode
+      (r) =>
+        r.id === id ||
+        collapseShiftResult.shiftedKpmIds.has(r.id) ||
+        prevById.get(r.id)?.registerCode !== r.registerCode
     );
 
     if (supabaseReadyRef.current) {
@@ -6792,7 +7181,7 @@ export default function App() {
             records: changedRecords,
             proposals,
             pengelolaList,
-            auditLogs: [statusAudit],
+            auditLogs: addedStatusAuditLogs,
             historyEntries: addedHist,
             includeDeliveries: false,
           }),
@@ -6806,7 +7195,7 @@ export default function App() {
     }
     setFeedback({
       type: 'success',
-      message: `Status "${target.nama}" diperbarui ke ${formatValidationLabel(status)} (${nextPlaceLabel}).`,
+      message: `Status "${target.nama}" diperbarui ke ${formatValidationLabel(status)} (${resolvedNextPlaceWithSlot}).`,
     });
   };
 
@@ -7484,6 +7873,7 @@ export default function App() {
     patch: {
       validasi?: ValidationStatus;
       targetProposalId?: string;
+      targetSlotNumber?: number | null;
       dtsen?: string;
       item?: string;
       markAllSubItems?: boolean;
@@ -7654,6 +8044,7 @@ export default function App() {
           after: patch.item,
         });
         nextRec.item = patch.item;
+        nextRec.subItemDeliveries = {};
       }
       if (patch.markAllSubItems) {
         const pkg = resolvePackageForKpm(items, rec.tahun, patch.item || rec.item);
@@ -7746,13 +8137,15 @@ export default function App() {
         );
       });
       for (const entered of enteredTargets) {
+        const explicitSlot =
+          enteredTargets.length === 1 && patch.targetSlotNumber ? patch.targetSlotNumber : null;
         nextSlotMap = assignKpmToProposalSlot(
           nextSlotMap,
           entered.proposalId,
           entered.proposal,
           entered.tahun,
           entered.id,
-          null,
+          explicitSlot,
           mapped,
           proposals,
           items,
@@ -7802,9 +8195,26 @@ export default function App() {
           'update'
         );
     if (ok) {
+      let successMsg = `${updatedCount} KPM berhasil diperbarui secara massal.`;
+      if (ids.length === 1 && patch.validasi === 'accepted' && targetProposalForBulk) {
+        const placedRec = nextRecords.find((r) => r.id === ids[0]);
+        const placedSlot = placedRec
+          ? getKpmSlotNumberInProposal(
+              placedRec,
+              nextRecords,
+              proposals,
+              items,
+              wilayahList,
+              nextSlotMap
+            )
+          : null;
+        if (placedRec && placedSlot !== null) {
+          successMsg = `${placedRec.nama} ditempatkan di No. ${String(placedSlot).padStart(2, '0')} · Item ${placedRec.item || '-'} (${targetProposalForBulk.namaProposal}).`;
+        }
+      }
       setFeedback({
         type: 'success',
-        message: `${updatedCount} KPM berhasil diperbarui secara massal.`,
+        message: successMsg,
       });
     }
   };
@@ -7819,11 +8229,16 @@ export default function App() {
 
   const handleBulkAssignToProposal = async (
     kpmIds: string[],
-    targetProposal: ProposalRecord
+    targetProposal: ProposalRecord,
+    slotPlacement?: { targetSlotNumber?: number | null; targetItem?: string }
   ) => {
     await handleBulkUpdateKpms(kpmIds, {
       validasi: 'accepted',
       targetProposalId: targetProposal.id,
+      ...(slotPlacement?.targetSlotNumber
+        ? { targetSlotNumber: slotPlacement.targetSlotNumber }
+        : {}),
+      ...(slotPlacement?.targetItem ? { item: slotPlacement.targetItem } : {}),
     });
   };
 
@@ -10834,11 +11249,11 @@ export default function App() {
     return true;
   };
 
-  const handleMoveKpmSlot = async (
+  const applyProposalSlotReorder = async (
     proposalName: string,
     tahun: string,
     target: { kind: 'kpm'; kpmId: string } | { kind: 'empty'; slotNumber: number },
-    direction: 'up' | 'down'
+    mode: { kind: 'direction'; direction: 'up' | 'down' } | { kind: 'index'; targetIndex: number }
   ) => {
     if (!requirePermission('update', 'mengubah urutan nomor slot KPM')) return;
     const prop =
@@ -10852,33 +11267,176 @@ export default function App() {
       return;
     }
 
-    const nextSlotMap = moveProposalSlotDirection(
+    const slotKey = getProposalSlotKey(prop?.id, proposalName, tahun, proposals);
+    const beforeMerged = buildMergedProposalSlots({
+      groupRecords: records.filter(
+        (r) =>
+          r.validasi === 'accepted' &&
+          getProposalSlotKey(r.proposalId, r.proposal, r.tahun, proposals) === slotKey
+      ),
+      slotState: resolveProposalSlotStateForGroup(
+        proposalSlotMapRef.current,
+        prop?.id,
+        proposalName,
+        tahun,
+        proposals
+      ).state,
+      proposals,
+      catalog: items,
+      wilayahList,
+    });
+
+    let resolvedTargetIndex = 0;
+    if (mode.kind === 'direction') {
+      const curIdx = beforeMerged.findIndex((item) =>
+        target.kind === 'kpm'
+          ? item.kind === 'kpm' && item.record.id === target.kpmId
+          : item.kind === 'empty' && item.slotNumber === target.slotNumber
+      );
+      if (curIdx < 0) return;
+      resolvedTargetIndex = mode.direction === 'up' ? curIdx - 1 : curIdx + 1;
+      if (resolvedTargetIndex < 0 || resolvedTargetIndex >= beforeMerged.length) return;
+    } else {
+      resolvedTargetIndex = mode.targetIndex;
+    }
+
+    const reorderResult = moveProposalSlotToIndex(
       proposalSlotMapRef.current,
       prop?.id,
       proposalName,
       tahun,
       target,
-      direction,
+      resolvedTargetIndex,
       records,
       proposals,
       items,
-      wilayahList
+      wilayahList,
+      proposalReportMetaMapRef.current
     );
-    if (!nextSlotMap) return;
+    if (!reorderResult) return;
+
+    const { slotMap: nextSlotMap, itemUpdatesByKpmId } = reorderResult;
+    const now = new Date().toISOString();
+    const itemUpdateIds = new Set(Object.keys(itemUpdatesByKpmId));
+    const recordsWithZoneItems =
+      itemUpdateIds.size > 0
+        ? records.map((r) => {
+            const upd = itemUpdatesByKpmId[r.id];
+            if (!upd) return r;
+            return {
+              ...r,
+              item: upd.newItem,
+              subItemDeliveries: {},
+              updatedAt: now,
+            };
+          })
+        : records;
 
     const nextRecords = mergeBastIntoRecords(
-      recalculateProposalRegisterCodes(records, proposals, items, wilayahList, nextSlotMap),
+      recalculateProposalRegisterCodes(
+        recordsWithZoneItems,
+        proposals,
+        items,
+        wilayahList,
+        nextSlotMap
+      ),
       kpmBastMapRef.current
     );
+    const afterMerged = buildMergedProposalSlots({
+      groupRecords: nextRecords.filter(
+        (r) =>
+          r.validasi === 'accepted' &&
+          getProposalSlotKey(r.proposalId, r.proposal, r.tahun, proposals) === slotKey
+      ),
+      slotState: nextSlotMap[slotKey],
+      proposals,
+      catalog: items,
+      wilayahList,
+    });
+    const reasonSuffix =
+      mode.kind === 'direction'
+        ? mode.direction === 'up'
+          ? 'Penyesuaian urutan naik/tukar'
+          : 'Penyesuaian urutan turun/tukar'
+        : 'Pemindahan urutan baris (drag & drop)';
+
+    const { auditLogs: rawShiftAuditLogs, shiftedKpmIds } = buildSlotShiftAuditLogs({
+      proposalName,
+      tahun,
+      beforeMerged,
+      afterMerged,
+      fieldLabel: 'Perubahan Urutan Slot Proposal',
+      reasonSuffix,
+      actorName: currentActor.nama,
+      actorEmail: currentActor.email,
+      timestamp: now,
+    });
+
+    // Tambahkan detail perubahan item otomatis sesuai zona kuota/hirarki jika ada
+    const mergedShiftLogsByKpmId = new Map<string, KpmAuditLogEntry>(
+      rawShiftAuditLogs.map((l) => [l.kpmId, l])
+    );
+    for (const [kpmId, upd] of Object.entries(itemUpdatesByKpmId)) {
+      const itemChange = {
+        field: 'Item Bantuan (Otomatis Sesuai Kuota/Hirarki Slot)',
+        before: upd.oldItem || '-',
+        after: `${upd.newItem} (Slot #${String(upd.slotNumber).padStart(2, '0')})`,
+      };
+      const existingLog = mergedShiftLogsByKpmId.get(kpmId);
+      if (existingLog) {
+        mergedShiftLogsByKpmId.set(kpmId, {
+          ...existingLog,
+          changes: [...existingLog.changes, itemChange],
+        });
+      } else {
+        mergedShiftLogsByKpmId.set(kpmId, {
+          id: `audit-slot-item-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          kpmId,
+          action: 'updated',
+          actorName: currentActor.nama,
+          actorEmail: currentActor.email,
+          timestamp: now,
+          proposal: proposalName,
+          tahun,
+          changes: [itemChange],
+        });
+      }
+    }
+    const shiftAuditLogs = Array.from(mergedShiftLogsByKpmId.values());
+
     const prevById = new Map(records.map((r) => [r.id, r]));
     const changedRecords = nextRecords.filter(
-      (r) => prevById.get(r.id)?.registerCode !== r.registerCode
+      (r) =>
+        shiftedKpmIds.has(r.id) ||
+        itemUpdateIds.has(r.id) ||
+        prevById.get(r.id)?.registerCode !== r.registerCode
     );
+    const nextAuditLogs =
+      shiftAuditLogs.length > 0 ? [...shiftAuditLogs, ...kpmAuditLogs] : kpmAuditLogs;
 
     persistProposalSlotMap(nextSlotMap, nextRecords, proposals);
+    if (shiftAuditLogs.length > 0) {
+      setKpmAuditLogs(nextAuditLogs);
+    }
     setRecords(nextRecords);
 
-    if (changedRecords.length > 0) {
+    if (itemUpdateIds.size > 0) {
+      const summaries = Object.values(itemUpdatesByKpmId)
+        .slice(0, 2)
+        .map((u) => `#${String(u.slotNumber).padStart(2, '0')} (${u.oldItem} → ${u.newItem})`);
+      const extraCount = itemUpdateIds.size - summaries.length;
+      setFeedback({
+        type: 'success',
+        message: `Urutan diperbarui. Item otomatis menyesuaikan kuota proposal: ${summaries.join(', ')}${extraCount > 0 ? ` (+${extraCount} lainnya)` : ''}.`,
+      });
+    } else if (mode.kind === 'index') {
+      setFeedback({
+        type: 'success',
+        message: `Urutan KPM berhasil dipindahkan ke Nomor Urut #${String(resolvedTargetIndex + 1).padStart(2, '0')}.`,
+      });
+    }
+
+    if (changedRecords.length > 0 || shiftAuditLogs.length > 0) {
       if (supabaseReadyRef.current) {
         void runSupabaseMutation(
           () =>
@@ -10886,14 +11444,45 @@ export default function App() {
               records: changedRecords,
               proposals,
               pengelolaList,
-              includeDeliveries: false,
+              auditLogs: shiftAuditLogs,
+              includeDeliveries: itemUpdateIds.size > 0,
             }),
           'Gagal menyinkronkan urutan nomor KPM ke Supabase'
         );
       } else {
-        void syncOperationalData({ records: nextRecords }, 'update');
+        void syncOperationalData(
+          {
+            records: nextRecords,
+            ...(shiftAuditLogs.length > 0 ? { kpmAuditLogs: nextAuditLogs } : {}),
+          },
+          'update'
+        );
       }
     }
+  };
+
+  const handleMoveKpmSlot = async (
+    proposalName: string,
+    tahun: string,
+    target: { kind: 'kpm'; kpmId: string } | { kind: 'empty'; slotNumber: number },
+    direction: 'up' | 'down'
+  ) => {
+    await applyProposalSlotReorder(proposalName, tahun, target, {
+      kind: 'direction',
+      direction,
+    });
+  };
+
+  const handleReorderKpmSlot = async (
+    proposalName: string,
+    tahun: string,
+    target: { kind: 'kpm'; kpmId: string } | { kind: 'empty'; slotNumber: number },
+    targetIndex: number
+  ) => {
+    await applyProposalSlotReorder(proposalName, tahun, target, {
+      kind: 'index',
+      targetIndex,
+    });
   };
 
   const handleRemoveEmptySlot = async (
@@ -10913,6 +11502,25 @@ export default function App() {
       return;
     }
 
+    const slotKey = getProposalSlotKey(prop?.id, proposalName, tahun, proposals);
+    const beforeMerged = buildMergedProposalSlots({
+      groupRecords: records.filter(
+        (r) =>
+          r.validasi === 'accepted' &&
+          getProposalSlotKey(r.proposalId, r.proposal, r.tahun, proposals) === slotKey
+      ),
+      slotState: resolveProposalSlotStateForGroup(
+        proposalSlotMapRef.current,
+        prop?.id,
+        proposalName,
+        tahun,
+        proposals
+      ).state,
+      proposals,
+      catalog: items,
+      wilayahList,
+    });
+
     const nextSlotMap = removeEmptySlotFromMap(
       proposalSlotMapRef.current,
       prop?.id,
@@ -10924,19 +11532,48 @@ export default function App() {
       items,
       wilayahList
     );
+    const now = new Date().toISOString();
     const nextRecords = mergeBastIntoRecords(
       recalculateProposalRegisterCodes(records, proposals, items, wilayahList, nextSlotMap),
       kpmBastMapRef.current
     );
+    const afterMerged = buildMergedProposalSlots({
+      groupRecords: nextRecords.filter(
+        (r) =>
+          r.validasi === 'accepted' &&
+          getProposalSlotKey(r.proposalId, r.proposal, r.tahun, proposals) === slotKey
+      ),
+      slotState: nextSlotMap[slotKey],
+      proposals,
+      catalog: items,
+      wilayahList,
+    });
+    const { auditLogs: shiftAuditLogs, shiftedKpmIds } = buildSlotShiftAuditLogs({
+      proposalName,
+      tahun,
+      beforeMerged,
+      afterMerged,
+      fieldLabel: 'Nomor Urut di Proposal',
+      reasonSuffix: `Penghapusan Baris Kosong #${String(slotNumber).padStart(2, '0')}`,
+      actorName: currentActor.nama,
+      actorEmail: currentActor.email,
+      timestamp: now,
+    });
+
     const prevById = new Map(records.map((r) => [r.id, r]));
     const changedRecords = nextRecords.filter(
-      (r) => prevById.get(r.id)?.registerCode !== r.registerCode
+      (r) => shiftedKpmIds.has(r.id) || prevById.get(r.id)?.registerCode !== r.registerCode
     );
+    const nextAuditLogs =
+      shiftAuditLogs.length > 0 ? [...shiftAuditLogs, ...kpmAuditLogs] : kpmAuditLogs;
 
     persistProposalSlotMap(nextSlotMap, nextRecords, proposals);
+    if (shiftAuditLogs.length > 0) {
+      setKpmAuditLogs(nextAuditLogs);
+    }
     setRecords(nextRecords);
 
-    if (changedRecords.length > 0) {
+    if (changedRecords.length > 0 || shiftAuditLogs.length > 0) {
       if (supabaseReadyRef.current) {
         void runSupabaseMutation(
           () =>
@@ -10944,12 +11581,19 @@ export default function App() {
               records: changedRecords,
               proposals,
               pengelolaList,
+              auditLogs: shiftAuditLogs,
               includeDeliveries: false,
             }),
           'Gagal menyinkronkan nomor urut setelah menghapus baris kosong'
         );
       } else {
-        void syncOperationalData({ records: nextRecords }, 'update');
+        void syncOperationalData(
+          {
+            records: nextRecords,
+            ...(shiftAuditLogs.length > 0 ? { kpmAuditLogs: nextAuditLogs } : {}),
+          },
+          'update'
+        );
       }
     }
 
@@ -11064,7 +11708,7 @@ export default function App() {
         {
           field: 'Pengisian Slot Tetap',
           before: target.proposal || 'Database KPM',
-          after: `${prop.namaProposal} · Nomor #${String(slotNumber).padStart(2, '0')}`,
+          after: `${prop.namaProposal} · No. ${String(slotNumber).padStart(2, '0')} · Item ${nextItem}`,
         },
         {
           field: 'Status Validasi',
@@ -11369,7 +12013,7 @@ export default function App() {
       changes: [
         {
           field: `Pergantian KPM Slot ${slotLabel}`,
-          before: `${prop.namaProposal} (${oldRec.nama})`,
+          before: `${prop.namaProposal} · No. ${String(finalSlotNumber).padStart(2, '0')} · Item ${oldRec.item || '-'} (${oldRec.nama})`,
           after: `Diganti oleh ${newRec.nama} · KPM lama dipindah ke ${destLabel}`,
         },
       ],
@@ -11387,7 +12031,7 @@ export default function App() {
         {
           field: `Pergantian KPM Slot ${slotLabel}`,
           before: newRec.proposal || 'Database KPM',
-          after: `${prop.namaProposal} · Menggantikan ${oldRec.nama}`,
+          after: `${prop.namaProposal} · No. ${String(finalSlotNumber).padStart(2, '0')} · Item ${resolvedItem || '-'} (Menggantikan ${oldRec.nama})`,
         },
         ...(itemChanged
           ? [
@@ -11537,6 +12181,22 @@ export default function App() {
     void saveAppStateSlice('masdeta_reconcile_snapshots_v1', nextSnapshots);
   };
 
+  const persistReconcileApplyDetails = (
+    nextDetails: Record<string, TroubleshootingApplyDetailRecord>
+  ) => {
+    reconcileApplyDetailsRef.current = nextDetails;
+    setReconcileApplyDetails(nextDetails);
+    try {
+      localStorage.setItem(
+        'masdeta_slice_masdeta_reconcile_apply_details_v1',
+        JSON.stringify(nextDetails)
+      );
+    } catch {
+      // ignore storage quota
+    }
+    void saveAppStateSlice('masdeta_reconcile_apply_details_v1', nextDetails);
+  };
+
   const handleApplyTroubleshootingReconciliation = async (params: {
     proposalId: string;
     result: TroubleshootingReconcileResult;
@@ -11602,6 +12262,7 @@ export default function App() {
       Object.keys(bastItemQuotas).length > 0;
 
     const now = new Date().toISOString();
+    const pad2 = (n: number) => String(n).padStart(2, '0');
     const proposalRecords = records.filter(
       (r) =>
         r.validasi === 'accepted' &&
@@ -11620,6 +12281,20 @@ export default function App() {
           updatedAt: prevSlotEntry.updatedAt,
         }
       : null;
+
+    const beforeMerged = buildMergedProposalSlots({
+      groupRecords: proposalRecords,
+      slotState: prevSlotEntry,
+      proposals,
+      catalog: items,
+      wilayahList,
+    });
+    const beforeSlotNumByKpmId = new Map<string, number>();
+    for (const entry of beforeMerged) {
+      if (entry.kind === 'kpm') {
+        beforeSlotNumByKpmId.set(entry.record.id, entry.slotNumber);
+      }
+    }
 
     const previousKpmStates: TroubleshootingKpmPreApplyState[] = proposalRecords.map((r) => ({
       id: r.id,
@@ -11640,6 +12315,12 @@ export default function App() {
     const keptKpmIdsOrdered: string[] = [];
     const newEmptySlots: ProposalEmptySlot[] = [];
     const createdFromBastRecords: KpmRecord[] = [];
+    const createdBastMeta: Array<{
+      record: KpmRecord;
+      newSlot: number;
+      bastOriginalNo: number | null;
+      oldItemCode?: string;
+    }> = [];
     const createdFromBastKpmIds: string[] = [];
     const newAuditLogs: KpmAuditLogEntry[] = [];
     const propDomicile = resolveProposalDomicile(
@@ -11689,6 +12370,12 @@ export default function App() {
           updatedAt: now,
         };
         createdFromBastRecords.push(createdRec);
+        createdBastMeta.push({
+          record: createdRec,
+          newSlot: row.noUrut,
+          bastOriginalNo: row.filledFromBastNo ?? null,
+          oldItemCode: row.bastOriginalItemCode || undefined,
+        });
         createdFromBastKpmIds.push(newKpmId);
         keptKpmIdsOrdered.push(newKpmId);
         newAuditLogs.push({
@@ -11704,7 +12391,7 @@ export default function App() {
             {
               field: 'Input Baru dari BAST',
               before: `Baris Kosong No. ${row.noUrutText} (${row.kodeItem})`,
-              after: `${createdRec.nama} (BAST No. ${bastNoText}) dimasukkan ke ${prop.namaProposal}`,
+              after: `${createdRec.nama} · No. ${row.noUrutText} · Item ${row.kodeItem} (BAST No. ${bastNoText}) dimasukkan ke ${prop.namaProposal}`,
             },
           ],
         });
@@ -11730,7 +12417,9 @@ export default function App() {
       ...records.map((rec) => {
         const excludedRow = excludedByKpmId.get(rec.id);
         if (excludedRow) {
-          const tag = `Eks Proposal ${prop.namaProposal} — Over Kuota BAST ${excludedRow.kodeItem}`;
+          const oldSlot = beforeSlotNumByKpmId.get(rec.id);
+          const oldSlotTxt = oldSlot !== undefined ? ` · No. ${pad2(oldSlot)}` : '';
+          const tag = `Eks Proposal ${prop.namaProposal}${oldSlotTxt} — Over Kuota BAST ${excludedRow.kodeItem}`;
           const prevNote = (rec.catatan || '').trim();
           const nextCatatan = prevNote ? `${tag}\n${prevNote}` : tag;
           reconcileOutHistoryEntries.push({
@@ -11757,9 +12446,9 @@ export default function App() {
             tahun: prop.tahun,
             changes: [
               {
-                field: 'Rekonsiliasi BAST',
-                before: `${prop.namaProposal} (${rec.item})`,
-                after: `Dipindahkan ke Database KPM (${tag})`,
+                field: 'Rekonsiliasi BAST (Dikeluarkan)',
+                before: `${prop.namaProposal}${oldSlotTxt} · Item ${rec.item || '-'}`,
+                after: `Dipindahkan ke Database KPM (${excludedRow.keterangan || tag})`,
               },
             ],
           });
@@ -11794,7 +12483,109 @@ export default function App() {
       kpmBastMapRef.current
     );
 
+    const afterPropRecords = nextRecords.filter(
+      (r) =>
+        r.validasi === 'accepted' &&
+        (r.proposalId
+          ? r.proposalId === prop.id
+          : r.proposal === prop.namaProposal && r.tahun === prop.tahun)
+    );
+    const afterMerged = buildMergedProposalSlots({
+      groupRecords: afterPropRecords,
+      slotState: nextSlotMap[slotKey],
+      proposals,
+      catalog: items,
+      wilayahList,
+    });
+
+    const quotaChanges: TroubleshootingApplyQuotaChangeItem[] = shouldUpdateItemQuotas
+      ? params.result.itemComparisons
+          .filter(
+            (ic) =>
+              ic.kodeItem &&
+              ic.kodeItem !== 'LAINNYA' &&
+              ic.kuotaBast > 0 &&
+              ic.kuotaProposal !== ic.kuotaBast
+          )
+          .map((ic) => ({
+            kodeItem: ic.kodeItem,
+            namaItem: ic.namaItem,
+            oldQuota: ic.kuotaProposal,
+            newQuota: ic.kuotaBast,
+          }))
+      : [];
+    const quotaProtectedReason = isProposalTerlaksana
+      ? 'Proposal berstatus Sudah Terlaksana — kuota master item dilindungi dan tidak diubah.'
+      : undefined;
+
     const snapshotId = `recon-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const { detail: applyDetailRecord, shiftedKpmIds } = buildTroubleshootingApplyDetail({
+      snapshotId,
+      proposalId: prop.id,
+      proposalName: prop.namaProposal,
+      tahun: prop.tahun,
+      appliedAt: now,
+      appliedBy: currentActor.nama,
+      beforeMerged,
+      afterMerged,
+      result: params.result,
+      createdFromBastRecords: createdBastMeta,
+      quotaChanges,
+      quotaProtectedReason,
+    });
+
+    const originReasonHint = applyDetailRecord.firstShiftOrigin?.reason;
+    for (const sh of applyDetailRecord.shiftedKpms) {
+      const deltaLabel =
+        sh.delta === null
+          ? 'Baru ditempatkan'
+          : sh.delta > 0
+            ? `geser +${sh.delta}`
+            : sh.delta < 0
+              ? `naik ${sh.delta}`
+              : 'perubahan kode';
+      const beforeSlotTxt =
+        sh.oldSlot !== null
+          ? `${prop.namaProposal} · No. ${pad2(sh.oldSlot)} · Item ${sh.kodeItem}`
+          : `${prop.namaProposal} · Item ${sh.kodeItem}`;
+      const afterSlotTxt = `${prop.namaProposal} · No. ${pad2(sh.newSlot)} · Item ${sh.kodeItem} (${deltaLabel})`;
+      const changes: KpmAuditLogEntry['changes'] = [
+        {
+          field: 'Nomor Urut di Proposal (Apply BAST)',
+          before: beforeSlotTxt,
+          after: afterSlotTxt,
+        },
+      ];
+      if (
+        sh.oldRegisterCode !== sh.newRegisterCode &&
+        (sh.oldRegisterCode || sh.newRegisterCode)
+      ) {
+        changes.push({
+          field: 'Kode Register',
+          before: sh.oldRegisterCode || '-',
+          after: sh.newRegisterCode || '-',
+        });
+      }
+      if (originReasonHint) {
+        changes.push({
+          field: 'Penyebab Pergeseran',
+          before: '-',
+          after: originReasonHint,
+        });
+      }
+      newAuditLogs.push({
+        id: `audit-reconcile-shift-${sh.kpmId}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        kpmId: sh.kpmId,
+        action: 'updated',
+        actorName: currentActor.nama,
+        actorEmail: currentActor.email,
+        timestamp: now,
+        proposal: prop.namaProposal,
+        tahun: prop.tahun,
+        changes,
+      });
+    }
+
     const snapshot: TroubleshootingReconcileSnapshot = {
       id: snapshotId,
       proposalId: prop.id,
@@ -11803,7 +12594,7 @@ export default function App() {
       appliedAt: now,
       appliedBy: currentActor.nama,
       summary: {
-        shiftedCount: params.result.totals.shiftedCount,
+        shiftedCount: applyDetailRecord.shiftedKpms.length || params.result.totals.shiftedCount,
         emptySlotsCount: newEmptySlots.length,
         movedToDatabaseCount: movedOverQuotaKpmIds.length,
         addressUpdatedCount: 0,
@@ -11823,7 +12614,7 @@ export default function App() {
 
     const actDetailParts = [
       `Penyesuaian BAST diterapkan pada ${prop.namaProposal} (${prop.tahun}):`,
-      `${params.result.totals.shiftedCount} KPM bergeser urutan`,
+      `${applyDetailRecord.shiftedKpms.length} KPM bergeser urutan`,
       `${newEmptySlots.length} baris kosong`,
       `${movedOverQuotaKpmIds.length} KPM over-kuota dipindah ke Database`,
       ...(createdFromBastKpmIds.length > 0
@@ -11844,8 +12635,10 @@ export default function App() {
       toProposalOverride: snapshotId,
     });
 
+    const loggedAuditKpmIds = new Set(newAuditLogs.map((a) => a.kpmId));
     const prevById = new Map(records.map((r) => [r.id, r]));
     const changedRecords = nextRecords.filter((r) => {
+      if (shiftedKpmIds.has(r.id) || loggedAuditKpmIds.has(r.id)) return true;
       const prev = prevById.get(r.id);
       if (!prev) return true;
       return (
@@ -11894,9 +12687,14 @@ export default function App() {
       ...reconcileSnapshotsRef.current,
       [prop.id]: snapshot,
     };
+    const nextDetails: Record<string, TroubleshootingApplyDetailRecord> = {
+      ...reconcileApplyDetailsRef.current,
+      [snapshotId]: applyDetailRecord,
+    };
 
     persistProposalSlotMap(nextSlotMap, nextRecords);
     persistReconcileSnapshots(nextSnapshots);
+    persistReconcileApplyDetails(nextDetails);
     if (shouldUpdateItemQuotas) {
       handleSaveProposalReportMeta(prop.id, { itemQuotas: bastItemQuotas });
     }
@@ -11911,7 +12709,7 @@ export default function App() {
 
     setFeedback({
       type: 'success',
-      message: `Hasil rekonsiliasi BAST berhasil diterapkan ke "${prop.namaProposal}" (${movedOverQuotaKpmIds.length} ke Database, ${newEmptySlots.length} baris kosong${
+      message: `Hasil rekonsiliasi BAST berhasil diterapkan ke "${prop.namaProposal}" (${applyDetailRecord.shiftedKpms.length} KPM bergeser, ${movedOverQuotaKpmIds.length} ke Database, ${newEmptySlots.length} baris kosong${
         createdFromBastKpmIds.length > 0
           ? `, ${createdFromBastKpmIds.length} KPM baru dari BAST`
           : ''
@@ -11947,6 +12745,34 @@ export default function App() {
     }
 
     const now = new Date().toISOString();
+    const pad2 = (n: number) => String(n).padStart(2, '0');
+    const currentPropRecords = records.filter(
+      (r) =>
+        r.validasi === 'accepted' &&
+        (r.proposalId
+          ? r.proposalId === snapshot.proposalId
+          : r.proposal === snapshot.proposalName && r.tahun === snapshot.tahun)
+    );
+    const beforeUndoMerged = buildMergedProposalSlots({
+      groupRecords: currentPropRecords,
+      slotState: resolveProposalSlotStateForGroup(
+        proposalSlotMapRef.current,
+        snapshot.proposalId,
+        snapshot.proposalName,
+        snapshot.tahun,
+        proposals
+      ).state,
+      proposals,
+      catalog: items,
+      wilayahList,
+    });
+    const beforeUndoSlotByKpmId = new Map<string, number>();
+    for (const entry of beforeUndoMerged) {
+      if (entry.kind === 'kpm') {
+        beforeUndoSlotByKpmId.set(entry.record.id, entry.slotNumber);
+      }
+    }
+
     const prevStateById = new Map<string, TroubleshootingKpmPreApplyState>(
       snapshot.previousKpmStates.map((st) => [st.id, st])
     );
@@ -11967,6 +12793,7 @@ export default function App() {
             ? rec.proposalId === snapshot.proposalId
             : rec.proposal === snapshot.proposalName && rec.tahun === snapshot.tahun);
         if (stillInSameProp) {
+          const curSlot = beforeUndoSlotByKpmId.get(rec.id);
           newAuditLogs.push({
             id: `audit-undo-fill-${rec.id}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
             kpmId: rec.id,
@@ -11979,7 +12806,7 @@ export default function App() {
             changes: [
               {
                 field: 'Undo Rekonsiliasi BAST',
-                before: `Terpasang di ${snapshot.proposalName}`,
+                before: `Terpasang di ${snapshot.proposalName}${curSlot !== undefined ? ` · No. ${pad2(curSlot)}` : ''} · Item ${rec.item || '-'}`,
                 after: 'Dikembalikan ke Database KPM',
               },
             ],
@@ -12015,24 +12842,6 @@ export default function App() {
         conflictNames.push(`${rec.nama} (kini di ${rec.proposal || 'Proposal lain'})`);
         return rec;
       }
-
-      newAuditLogs.push({
-        id: `audit-undo-restore-${rec.id}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-        kpmId: rec.id,
-        action: overQuotaSet.has(rec.id) ? 'status_changed' : 'updated',
-        actorName: currentActor.nama,
-        actorEmail: currentActor.email,
-        timestamp: now,
-        proposal: snapshot.proposalName,
-        tahun: snapshot.tahun,
-        changes: [
-          {
-            field: 'Undo Rekonsiliasi BAST',
-            before: overQuotaSet.has(rec.id) ? 'Database KPM (Over Kuota)' : 'Penyesuaian BAST',
-            after: `Dikembalikan ke kondisi sebelum Apply pada ${snapshot.proposalName}`,
-          },
-        ],
-      });
 
       const shouldRestoreAddress = (snapshot.summary.addressUpdatedCount || 0) > 0;
       return {
@@ -12073,6 +12882,90 @@ export default function App() {
       kpmBastMapRef.current
     );
 
+    const afterUndoPropRecords = nextRecords.filter(
+      (r) =>
+        r.validasi === 'accepted' &&
+        (r.proposalId
+          ? r.proposalId === snapshot.proposalId
+          : r.proposal === snapshot.proposalName && r.tahun === snapshot.tahun)
+    );
+    const afterUndoMerged = buildMergedProposalSlots({
+      groupRecords: afterUndoPropRecords,
+      slotState: nextSlotMap[snapshot.slotKey],
+      proposals,
+      catalog: items,
+      wilayahList,
+    });
+    const afterUndoSlotByKpmId = new Map<string, number>();
+    for (const entry of afterUndoMerged) {
+      if (entry.kind === 'kpm') {
+        afterUndoSlotByKpmId.set(entry.record.id, entry.slotNumber);
+      }
+    }
+
+    const prevRecordById = new Map(records.map((r) => [r.id, r]));
+    const nextRecordById = new Map(nextRecords.map((r) => [r.id, r]));
+    for (const prevSt of snapshot.previousKpmStates) {
+      const beforeRec = prevRecordById.get(prevSt.id);
+      const afterRec = nextRecordById.get(prevSt.id);
+      if (!beforeRec || !afterRec) continue;
+
+      const isOverQuota = overQuotaSet.has(prevSt.id);
+      if (
+        isOverQuota &&
+        beforeRec.validasi === 'accepted' &&
+        (beforeRec.proposalId
+          ? beforeRec.proposalId !== snapshot.proposalId
+          : beforeRec.proposal !== snapshot.proposalName)
+      ) {
+        continue;
+      }
+
+      const oldSlot = beforeUndoSlotByKpmId.get(prevSt.id);
+      const restoredSlot = afterUndoSlotByKpmId.get(prevSt.id);
+      const slotChanged = oldSlot !== restoredSlot;
+      const regChanged = beforeRec.registerCode !== afterRec.registerCode;
+      const statusChanged = beforeRec.validasi !== afterRec.validasi;
+
+      if (!isOverQuota && !slotChanged && !regChanged && !statusChanged) {
+        continue;
+      }
+
+      const beforeTxt = isOverQuota
+        ? 'Database KPM (Over Kuota)'
+        : `${snapshot.proposalName}${oldSlot !== undefined ? ` · No. ${pad2(oldSlot)}` : ''} · Item ${beforeRec.item || '-'}`;
+      const afterTxt = `${snapshot.proposalName}${restoredSlot !== undefined ? ` · No. ${pad2(restoredSlot)}` : ''} · Item ${afterRec.item || '-'}`;
+
+      newAuditLogs.push({
+        id: `audit-undo-restore-${prevSt.id}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        kpmId: prevSt.id,
+        action: isOverQuota ? 'status_changed' : 'updated',
+        actorName: currentActor.nama,
+        actorEmail: currentActor.email,
+        timestamp: now,
+        proposal: snapshot.proposalName,
+        tahun: snapshot.tahun,
+        changes: [
+          {
+            field: isOverQuota
+              ? 'Undo Rekonsiliasi BAST (Dipulihkan)'
+              : 'Nomor Urut di Proposal (Undo Apply BAST)',
+            before: beforeTxt,
+            after: afterTxt,
+          },
+          ...(regChanged
+            ? [
+                {
+                  field: 'Kode Register',
+                  before: beforeRec.registerCode || '-',
+                  after: afterRec.registerCode || '-',
+                },
+              ]
+            : []),
+        ],
+      });
+    }
+
     const conflictNote =
       conflictNames.length > 0
         ? ` Catatan: ${conflictNames.length} KPM sudah masuk ke proposal lain sehingga tetap dipertahankan di proposal barunya (${conflictNames.slice(0, 3).join(', ')}${conflictNames.length > 3 ? '...' : ''}).`
@@ -12083,10 +12976,13 @@ export default function App() {
       detail: `Undo Rekonsiliasi BAST pada ${snapshot.proposalName} (${snapshot.tahun}): susunan KPM, slot, dan Database dikembalikan ke kondisi sebelum Apply.${conflictNote}`,
       tahun: snapshot.tahun,
       action: 'entered',
+      toProposalOverride: snapshot.id,
     });
 
+    const loggedUndoIds = new Set(newAuditLogs.map((a) => a.kpmId));
     const prevById = new Map(records.map((r) => [r.id, r]));
     const changedRecords = nextRecords.filter((r) => {
+      if (loggedUndoIds.has(r.id)) return true;
       const prev = prevById.get(r.id);
       if (!prev) return false;
       return (
@@ -12145,6 +13041,17 @@ export default function App() {
 
     persistProposalSlotMap(nextSlotMap, nextRecords);
     persistReconcileSnapshots(nextSnapshots);
+    const existingDetail = reconcileApplyDetailsRef.current[snapshot.id];
+    if (existingDetail) {
+      persistReconcileApplyDetails({
+        ...reconcileApplyDetailsRef.current,
+        [snapshot.id]: {
+          ...existingDetail,
+          undoneAt: now,
+          undoneBy: currentActor.nama,
+        },
+      });
+    }
     if (snapshot.updatedItemQuotas) {
       const currentExec = prop
         ? resolveEffectiveProposalExecutionStatus({
@@ -12331,6 +13238,7 @@ export default function App() {
       string,
       { proposalId: string; proposalName: string; vacatedSlots: number[] }
     >();
+    const excludeSlotNumByKpmId = new Map<string, number>();
     for (const rec of eligibleTargets) {
       if (rec.validasi !== 'accepted' || !rec.proposal?.trim()) continue;
       const sourceProp = proposals.find((p) =>
@@ -12348,6 +13256,9 @@ export default function App() {
         wilayahList,
         proposalSlotMapRef.current
       );
+      if (slotNum !== null) {
+        excludeSlotNumByKpmId.set(rec.id, slotNum);
+      }
       const entry = affectedSlotMap.get(sourceProp.id) || {
         proposalId: sourceProp.id,
         proposalName: sourceProp.namaProposal,
@@ -12394,9 +13305,14 @@ export default function App() {
           ? `${autoLine}\n${existingCatatan}`
           : autoLine;
 
-      const prevPlace =
-        rec.proposal?.trim() ||
-        (rec.validasi === 'pending' ? 'Database KPM' : 'Arsip Berkas Ditolak');
+      const excludeSlotNum = excludeSlotNumByKpmId.get(rec.id);
+      const prevPlace = rec.proposal?.trim()
+        ? excludeSlotNum !== undefined
+          ? `${rec.proposal.trim()} · No. ${String(excludeSlotNum).padStart(2, '0')} · Item ${rec.item || '-'}`
+          : rec.proposal.trim()
+        : rec.validasi === 'pending'
+          ? 'Database KPM'
+          : 'Arsip Berkas Ditolak';
 
       newAuditLogs.push({
         id: `audit-exclude-${rec.id}-${Date.now()}-${idx}`,
@@ -13295,6 +14211,7 @@ export default function App() {
             items={items}
             wilayahList={wilayahList}
             proposalSlotMap={proposalSlotMap}
+            proposalReportMetaMap={proposalReportMetaMap}
             auditLogs={kpmAuditLogs}
             currentUserId={currentUser.id}
             internalUsers={effectiveInternalUsers}
@@ -13440,6 +14357,7 @@ export default function App() {
                 lockedProposalScope={lockedKpmProposalScope}
                 initialStandaloneStatus={kpmFormInitialStandaloneStatus}
                 proposalSlotMap={proposalSlotMap}
+                proposalReportMetaMap={proposalReportMetaMap}
                 targetSlot={targetKpmFormSlot}
                 onClearPreselectedProposal={() => setPendingSelectedProposal(null)}
                 onBack={() => {
@@ -13595,6 +14513,7 @@ export default function App() {
                 )
               }
               activeReconcileSnapshot={reconcileSnapshots[activeProposal.id] ?? null}
+              reconcileApplyDetails={reconcileApplyDetails}
               onUndoReconcileSnapshot={handleUndoTroubleshootingSnapshot}
               highlightEmptySlots={highlightEmptySlotsProposalId === activeProposal.id}
               onDismissHighlightEmptySlots={() => setHighlightEmptySlotsProposalId(null)}
@@ -13638,6 +14557,7 @@ export default function App() {
               )}
               trashBin={trashBin}
               activeReconcileSnapshot={reconcileSnapshots[activeProposal.id] ?? null}
+              reconcileApplyDetails={reconcileApplyDetails}
               onUndoReconcileSnapshot={handleUndoTroubleshootingSnapshot}
               onSelectKpm={(rec) => openKpmDetail(rec, returnToTab, false, null, true)}
               onAddManualProposalChange={handleAddManualProposalChange}
@@ -13837,6 +14757,7 @@ export default function App() {
                 items={items}
                 wilayahList={wilayahList}
                 proposalSlotMap={proposalSlotMap}
+                proposalReportMetaMap={proposalReportMetaMap}
                 selectedYear={selectedYear}
                 onChangeYear={setSelectedYear}
                 statusFilter={kpmStatusFilter}
@@ -13874,6 +14795,9 @@ export default function App() {
                 }
                 onMoveSlot={(proposalName, tahun, target, direction) =>
                   void handleMoveKpmSlot(proposalName, tahun, target, direction)
+                }
+                onReorderSlot={(proposalName, tahun, target, targetIndex) =>
+                  void handleReorderKpmSlot(proposalName, tahun, target, targetIndex)
                 }
                 onRemoveEmptySlot={(proposalName, tahun, slotNumber) =>
                   void handleRemoveEmptySlot(proposalName, tahun, slotNumber)
@@ -14119,6 +15043,7 @@ export default function App() {
             onBulkAssignToProposal={handleBulkAssignToProposal}
             onBulkPermanentDeleteKpms={handleBulkPermanentDeleteKpms}
             reconcileSnapshots={reconcileSnapshots}
+            reconcileApplyDetails={reconcileApplyDetails}
             onApplyTroubleshootingReconciliation={handleApplyTroubleshootingReconciliation}
             onSyncProposalItemQuotas={handleSyncProposalItemQuotas}
             onApplyExcludeToArsip={handleApplyExcludeToArsip}
