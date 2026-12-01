@@ -63,7 +63,7 @@ async function callServerExtractFallback(params: {
   }
 
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 150_000);
+  const timeoutId = setTimeout(() => controller.abort(), 65_000);
 
   try {
     const response = await fetch(endpoint, {
@@ -82,6 +82,11 @@ async function callServerExtractFallback(params: {
     const json = (isJson ? await response.json().catch(() => ({})) : {}) as RawExtractResponse;
 
     if (!response.ok || !isJson) {
+      if (response.status === 504 || response.status === 408) {
+        throw new Error(
+          `Waktu ekstraksi AI untuk "${params.fileName}" habis di server. Gunakan PDF digital asli agar terbaca instan secara lokal tanpa server.`
+        );
+      }
       if (response.status === 404 || response.status === 405 || !isJson) {
         throw new Error(
           params.hadTextLayer
@@ -122,10 +127,12 @@ async function callServerExtractFallback(params: {
 export async function extractProposalPdfData(file: File): Promise<ExtractProposalPdfResult> {
   // 1. Coba ekstraksi lokal instan di browser menggunakan pdfjs-dist (tanpa ketergantungan jaringan)
   let hadTextLayer = false;
+  let wrongDocHint: string | undefined;
   try {
     const buffer = await file.arrayBuffer();
     const localResult = await parseProposalPdfLocally(new Uint8Array(buffer), file.name);
     hadTextLayer = localResult.totalTextItems > 0;
+    wrongDocHint = localResult.detectedWrongDocHint;
     if (localResult.rows.length > 0) {
       return {
         documentTitle: localResult.documentTitle,
@@ -135,6 +142,10 @@ export async function extractProposalPdfData(file: File): Promise<ExtractProposa
     }
   } catch (localErr) {
     console.warn('[Troubleshooting] Local Proposal PDF parse fallback to server:', localErr);
+  }
+
+  if (wrongDocHint) {
+    throw new Error(wrongDocHint);
   }
 
   // 2. Fallback ke server OCR hanya jika PDF berupa scan gambar / format tak standar
@@ -194,10 +205,12 @@ export async function extractProposalPdfData(file: File): Promise<ExtractProposa
 export async function extractBastPdfData(file: File): Promise<ExtractBastPdfResult> {
   // 1. Coba ekstraksi lokal instan di browser menggunakan pdfjs-dist (tanpa ketergantungan jaringan)
   let hadTextLayer = false;
+  let wrongDocHint: string | undefined;
   try {
     const buffer = await file.arrayBuffer();
     const localResult = await parseBastPdfLocally(new Uint8Array(buffer), file.name);
     hadTextLayer = localResult.totalTextItems > 0;
+    wrongDocHint = localResult.detectedWrongDocHint;
     if (localResult.rows.length > 0) {
       return {
         documentTitle: localResult.documentTitle,
@@ -206,6 +219,10 @@ export async function extractBastPdfData(file: File): Promise<ExtractBastPdfResu
     }
   } catch (localErr) {
     console.warn('[Troubleshooting] Local BAST PDF parse fallback to server:', localErr);
+  }
+
+  if (wrongDocHint) {
+    throw new Error(wrongDocHint);
   }
 
   // 2. Fallback ke server OCR hanya jika PDF berupa scan gambar / format tak standar

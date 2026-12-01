@@ -1,4 +1,5 @@
 import * as XLSX from 'xlsx';
+import { loadPdfDocument, PdfjsModule } from './pdfJsLoader';
 import {
   ItemBantuan,
   KpmRecord,
@@ -146,7 +147,7 @@ export function classifyExcludeStatus(rawKet: string): {
     };
   }
 
-  if (/PERUNTUKAN|TIDAK\s+DIPERGUNAKAN/.test(upper)) {
+  if (/PER+UNTUK\w*|TIDAK\s+DIPERGUNAKAN/.test(upper)) {
     return {
       isExclude: true,
       category: 'exclude_peruntukan',
@@ -162,7 +163,11 @@ export function classifyExcludeStatus(rawKet: string): {
     };
   }
 
-  if (/GAGAL\s*BUREKOL|EXCLUDE[^A-Z]*BUREKOL|BUREKOL[^A-Z]*EXCLUDE/.test(upper)) {
+  if (
+    /GAGAL\s*BUREKOL|KKS\s+TIDAK\s+(?:TER)?DISTRIBUSI|TIDAK\s+(?:TER)?DISTRIBUSI|EXCLUDE[^A-Z]*BUREKOL|BUREKOL[^A-Z]*EXCLUDE/.test(
+      upper
+    )
+  ) {
     return {
       isExclude: true,
       category: 'exclude_burekol',
@@ -171,7 +176,7 @@ export function classifyExcludeStatus(rawKet: string): {
   }
 
   if (
-    /\bEXCLUDE\b|\bEXCLUDED\b|TERINDIKASI|BLACKLIST|TIDAK\s+LAYAK|\bASN\b|\bPNS\b|\bTNI\b|\bPOLRI\b|MENINGGAL|GANDA|DOBEL/.test(
+    /\bEXCLUDE\b|\bEXCLUDED\b|TERINDIKASI|BLACKLIST|TIDAK\s+LAYAK|\bASN\b|\bPNS\b|\bTNI\b|\bPOLRI\b|MENINGGAL|GANDA|DOBEL|PENINGKATAN\s+KESEJAHTERAAN|PERINGKAT\s+KESEJAHTERAAN|TUNJANGAN\s+SERTIFIKASI|SERTIFIKASI\s+GURU/.test(
       upper
     )
   ) {
@@ -241,29 +246,7 @@ interface HBandsMeta {
   span: number;
 }
 
-type PdfjsModule = typeof import('pdfjs-dist/legacy/build/pdf.mjs');
 
-let excludePdfjsPromise: Promise<PdfjsModule> | null = null;
-
-async function getExcludePdfjs(): Promise<PdfjsModule> {
-  if (!excludePdfjsPromise) {
-    excludePdfjsPromise = (async () => {
-      const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
-      if (typeof window !== 'undefined' && pdfjs.GlobalWorkerOptions) {
-        try {
-          const workerMod = await import('pdfjs-dist/legacy/build/pdf.worker.min.mjs?url');
-          if (workerMod && typeof workerMod.default === 'string' && workerMod.default) {
-            pdfjs.GlobalWorkerOptions.workerSrc = workerMod.default;
-          }
-        } catch {
-          // Fallback to main-thread worker if URL cannot be resolved
-        }
-      }
-      return pdfjs;
-    })();
-  }
-  return excludePdfjsPromise;
-}
 
 function multiplyMatrix(a: number[], b: number[]): number[] {
   return [
@@ -719,17 +702,9 @@ export async function parseExcludePdfLocally(
   bytes: Uint8Array,
   fileName: string
 ): Promise<ExcludeParseResult> {
-  const pdfjs = await getExcludePdfjs();
-  const dataCopy = new Uint8Array(bytes);
-  const loadingTask = pdfjs.getDocument({
-    data: dataCopy,
-    useWorkerFetch: false,
-    disableFontFace: true,
-    verbosity: 0,
-  });
+  const { pdfjs, doc, destroy } = await loadPdfDocument(bytes);
 
   try {
-    const doc = await loadingTask.promise;
     const totalPages = doc.numPages;
     const rows: ExcludeParsedRow[] = [];
     const warnings: string[] = [];
@@ -953,11 +928,7 @@ export async function parseExcludePdfLocally(
       warnings,
     };
   } finally {
-    try {
-      await loadingTask.destroy();
-    } catch {
-      // ignore cleanup error
-    }
+    await destroy();
   }
 }
 

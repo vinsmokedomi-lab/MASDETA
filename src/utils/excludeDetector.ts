@@ -1,4 +1,5 @@
 import * as XLSX from 'xlsx';
+import { loadPdfDocument, PdfjsModule } from './pdfJsLoader';
 
 export type ExcludeStatusCategory =
   | 'EXCLUDE_JUDOL'
@@ -217,7 +218,11 @@ export function classifyExcludeRow(
   }
 
   // PRIORITAS 2: EXCLUDE_LAINNYA
-  if (/\b(TIDAK\s+SESUAI\s+PERUNTUKAN|PERUNTUKAN|TIDAK\s+DIPERGUNAKAN)\b/i.test(norm)) {
+  if (
+    /\b(TIDAK\s+SESUAI\s+PER+UNTUK\w*|PER+UNTUK(?:AN|ANYA|ANNYA|NYA)?|TIDAK\s+DIPERGUNAKAN)\b/i.test(
+      norm
+    )
+  ) {
     return {
       category: 'EXCLUDE_LAINNYA',
       excludeReason: 'Tidak Sesuai Peruntukan',
@@ -228,7 +233,12 @@ export function classifyExcludeRow(
     };
   }
 
-  if (/\b(GAGAL\s+BUREKOL|KKS\s+TIDAK\s+TERDISTRIBUSI|TIDAK\s+TERDISTRIBUSI)\b/i.test(norm) || /EXCLUDE[^A-Z0-9]*BUREKOL|BUREKOL[^A-Z0-9]*EXCLUDE/i.test(norm)) {
+  if (
+    /\b(GAGAL\s+BUREKOL|KKS\s+TIDAK\s+(?:TER)?DISTRIBUSI|TIDAK\s+(?:TER)?DISTRIBUSI)\b/i.test(
+      norm
+    ) ||
+    /EXCLUDE[^A-Z0-9]*BUREKOL|BUREKOL[^A-Z0-9]*EXCLUDE/i.test(norm)
+  ) {
     return {
       category: 'EXCLUDE_LAINNYA',
       excludeReason: 'Gagal Burekol / KKS Tidak Terdistribusi',
@@ -250,10 +260,29 @@ export function classifyExcludeRow(
     };
   }
 
-  if (/\b(ASN|PNS|TNI|POLRI)\b|GAJI\s*>\s*UMP|PENGHASILAN\s*>\s*UMP|RODA\s*4|GURU\s+TUNJANGAN/i.test(norm)) {
+  if (
+    /(?:PENINGKATAN\s+KESEJAHTERAAN|PEMB?AH?ARUAN\s+PERINGKAT\s+KESEJAHTERAAN|PERINGKAT\s+KESEJAHTERAAN)/i.test(
+      norm
+    )
+  ) {
     return {
       category: 'EXCLUDE_LAINNYA',
-      excludeReason: 'ASN / TNI / POLRI / Penghasilan > UMP',
+      excludeReason: 'Peningkatan / Pembaruan Peringkat Kesejahteraan',
+      hasPbiAktif,
+      hasPbiNonAktif,
+      normalizedKeterangan: norm,
+      anomalyNotes,
+    };
+  }
+
+  if (
+    /\b(ASN|PNS|TNI|POLRI)\b|GAJI\s*>\s*UMP|PENGHASILAN\s*>\s*UMP|RODA\s*4|GURU\s+(?:PENERIMA\s+)?TUNJANGAN|TUNJANGAN\s+SERTIFIKASI|SERTIFIKASI\s+GURU/i.test(
+      norm
+    )
+  ) {
+    return {
+      category: 'EXCLUDE_LAINNYA',
+      excludeReason: 'ASN / TNI / POLRI / Tunjangan Sertifikasi / > UMP',
       hasPbiAktif,
       hasPbiNonAktif,
       normalizedKeterangan: norm,
@@ -297,7 +326,7 @@ export function classifyExcludeRow(
 
   // PRIORITAS 4: AKTIF_BANSOS
   if (
-    /\b(PKH|SEMBAKO|BPNT|PBI|YAPI|PROSES\s+BUREKOL|PRAOSES\s+BUREKOL|CEK\s+REKENING|AKTIF)\b/i.test(
+    /\b(PKH|SEMBAKO|SEMBALO|BPNT|PBI|YAPI|PROSES\s+BUREKOL|PRAOSES\s+BUREKOL|CEK\s+REKENING|AKTIF)\b/i.test(
       norm
     )
   ) {
@@ -583,30 +612,6 @@ interface HSegment {
   xR: number;
 }
 
-type PdfjsModule = typeof import('pdfjs-dist/legacy/build/pdf.mjs');
-
-let excludePdfjsPromise: Promise<PdfjsModule> | null = null;
-
-async function getExcludePdfjs(): Promise<PdfjsModule> {
-  if (!excludePdfjsPromise) {
-    excludePdfjsPromise = (async () => {
-      const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
-      if (typeof window !== 'undefined' && pdfjs.GlobalWorkerOptions) {
-        try {
-          const workerMod = await import('pdfjs-dist/legacy/build/pdf.worker.min.mjs?url');
-          if (workerMod && typeof workerMod.default === 'string' && workerMod.default) {
-            pdfjs.GlobalWorkerOptions.workerSrc = workerMod.default;
-          }
-        } catch {
-          // Fallback main thread
-        }
-      }
-      return pdfjs;
-    })();
-  }
-  return excludePdfjsPromise;
-}
-
 function multiplyMatrix(a: number[], b: number[]): number[] {
   return [
     a[0] * b[0] + a[2] * b[1],
@@ -886,7 +891,7 @@ function detectExcludeColBoundsFromHeader(
       const nikSamples = items.filter(
         (it) =>
           it.y > grp.y + 4 &&
-          /^\d{14,16}$/.test(it.s.replace(/\s+/g, '')) &&
+          /^\d{14,16}$/.test(it.s.replace(/[\s-]+/g, '')) &&
           Math.abs(it.x + it.w / 2 - nikCenter) < 60
       );
       const sampleNikLeft =
@@ -1012,7 +1017,7 @@ function extractRowFromBand(
   }
 
   const rawNikText = joinCellItems(nikItems);
-  const nikMatch = rawNikText.match(/\d{14,16}/);
+  const nikMatch = rawNikText.replace(/[\s-]+/g, '').match(/\d{14,16}/);
   const nikDigits = nikMatch ? nikMatch[0] : normalizeNik(rawNikText);
 
   const leftText = joinCellItems(leftItems);
@@ -1075,12 +1080,12 @@ export function detectSplitColumnPageRisk(params: {
 }): boolean {
   const { pageNumber, items, hasNamaNikHeader, hasKetHeaderOnly, firstPageMissingKetHeader } = params;
   const bansosKeywordRe =
-    /\b(PKH|SEMBAKO|BPNT|PBI\s*(?:NON\s*)?AKTIF|JUDI\s*ONLINE|JUDOL|EXCLUDE|PROSES\s+BUREKOL|PRAOSES\s+BUREKOL|DATA\s+TIDAK\s+DITEMUKAN)\b/i;
+    /\b(PKH|SEMBAKO|SEMBALO|BPNT|PBI\s*(?:NON\s*)?AKTIF|JUDI\s*ONLINE|JUDOL|EXCLUDE|PROSES\s+BUREKOL|PRAOSES\s+BUREKOL|DATA\s+TIDAK\s+DITEMUKAN|PENINGKATAN\s+KESEJAHTERAAN|TIDAK\s+(?:TER)?DISTRIBUSI|PER+UNTUK\w*|TUNJANGAN\s+SERTIFIKASI)\b/i;
 
   const bansosHitCount = items.filter((it) =>
     bansosKeywordRe.test(replaceCyrillicHomoglyphs(it.s))
   ).length;
-  const nik16HitCount = items.filter((it) => /\d{14,16}/.test(it.s.replace(/\s+/g, ''))).length;
+  const nik16HitCount = items.filter((it) => /\d{14,16}/.test(it.s.replace(/[\s-]+/g, ''))).length;
 
   // Kondisi 1: Halaman berisi header/data Keterangan Bansos tanpa kolom NAMA/NIK sama sekali
   if (hasKetHeaderOnly && nik16HitCount === 0 && bansosHitCount >= 1) {
@@ -1100,21 +1105,33 @@ export function detectSplitColumnPageRisk(params: {
   return false;
 }
 
+function isExcludeNoiseItem(text: string): boolean {
+  const up = replaceCyrillicHomoglyphs(text || '').replace(/\s+/g, ' ').trim().toUpperCase();
+  if (!up) return true;
+  if (/^(HALAMAN|PAGE)\s+\d+(\s+(DARI|OF)\s+\d+)?$/i.test(up)) return true;
+  if (/^(JUMLAH|TOTAL)(\s+KESELURUHAN)?\b/i.test(up)) return true;
+  return false;
+}
+
+function computeMedianGap(anchors: { y: number }[]): number {
+  if (anchors.length < 2) return 18;
+  const diffs: number[] = [];
+  for (let i = 1; i < anchors.length; i += 1) {
+    const d = anchors[i].y - anchors[i - 1].y;
+    if (d > 4 && d < 60) diffs.push(d);
+  }
+  if (diffs.length === 0) return 18;
+  diffs.sort((a, b) => a - b);
+  return diffs[Math.floor(diffs.length / 2)];
+}
+
 export async function parseExcludePdf(
   bytes: Uint8Array,
   fileName: string
 ): Promise<ExcludeParseResult> {
-  const pdfjs = await getExcludePdfjs();
-  const dataCopy = new Uint8Array(bytes);
-  const loadingTask = pdfjs.getDocument({
-    data: dataCopy,
-    useWorkerFetch: false,
-    disableFontFace: true,
-    verbosity: 0,
-  });
+  const { pdfjs, doc, destroy } = await loadPdfDocument(bytes);
 
   try {
-    const doc = await loadingTask.promise;
     const totalPages = doc.numPages;
     const rawRows: Omit<VerifiedBansosRow, 'rowIndex'>[] = [];
     const warnings: string[] = [];
@@ -1183,7 +1200,7 @@ export async function parseExcludePdf(
       }
 
       if (!sharedBounds) {
-        const nikSample = items.find((it) => /^\d{14,16}$/.test(it.s.replace(/\s+/g, '')));
+        const nikSample = items.find((it) => /^\d{14,16}$/.test(it.s.replace(/[\s-]+/g, '')));
         if (nikSample) {
           const nikLeft =
             findClosestDivider(geom.vLines, 20, nikSample.x) ?? Math.max(40, nikSample.x - 10);
@@ -1211,7 +1228,7 @@ export async function parseExcludePdf(
           (it) =>
             it.x >= sharedBounds!.nikLeft - 12 &&
             it.x <= sharedBounds!.nikRight + 12 &&
-            /\d{14,16}/.test(it.s.replace(/\s+/g, ''))
+            /\d{14,16}/.test(it.s.replace(/[\s-]+/g, ''))
         )
         .sort((a, b) => a.y - b.y);
 
@@ -1241,7 +1258,7 @@ export async function parseExcludePdf(
             (it) =>
               it.x >= sharedBounds!.nikLeft - 12 &&
               it.x <= sharedBounds!.nikRight + 12 &&
-              /\d{14,16}/.test(it.s.replace(/\s+/g, ''))
+              /\d{14,16}/.test(it.s.replace(/[\s-]+/g, ''))
           ).length;
           if (nikCountInBand > 1) {
             gridValid = false;
@@ -1266,24 +1283,25 @@ export async function parseExcludePdf(
 
       if (pageRows.length === 0 && nikAnchors.length > 0) {
         usedAnchor = true;
+        const medianGap = computeMedianGap(nikAnchors);
+        const edgeWindow = Math.min(36, Math.max(18, medianGap * 0.85));
         const bands: PdfTextItem[][] = Array.from({ length: nikAnchors.length }, () => []);
+        const preAnchorItems: PdfTextItem[] = [];
+
         for (const it of dataItems) {
+          if (it.y > nikAnchors[nikAnchors.length - 1].y + 8 && isExcludeNoiseItem(it.s)) {
+            continue;
+          }
           let bestIdx = -1;
           let bestDist = Infinity;
           for (let idx = 0; idx < nikAnchors.length; idx += 1) {
             const prevGap =
               idx === 0
-                ? Math.min(
-                    18,
-                    idx + 1 < nikAnchors.length ? (nikAnchors[1].y - nikAnchors[0].y) * 0.65 : 14
-                  )
+                ? Math.min(edgeWindow, idx + 1 < nikAnchors.length ? (nikAnchors[1].y - nikAnchors[0].y) * 0.75 : edgeWindow)
                 : (nikAnchors[idx].y - nikAnchors[idx - 1].y) / 2;
             const nextGap =
               idx === nikAnchors.length - 1
-                ? Math.min(
-                    18,
-                    idx > 0 ? (nikAnchors[idx].y - nikAnchors[idx - 1].y) * 0.65 : 14
-                  )
+                ? Math.min(edgeWindow, idx > 0 ? (nikAnchors[idx].y - nikAnchors[idx - 1].y) * 0.85 : edgeWindow)
                 : (nikAnchors[idx + 1].y - nikAnchors[idx].y) / 2;
 
             const prevMid = nikAnchors[idx].y - prevGap;
@@ -1299,6 +1317,32 @@ export async function parseExcludePdf(
           }
           if (bestIdx >= 0) {
             bands[bestIdx].push(it);
+          } else if (
+            p > 1 &&
+            it.y < nikAnchors[0].y &&
+            !isExcludeNoiseItem(it.s) &&
+            rawRows.length > 0
+          ) {
+            preAnchorItems.push(it);
+          }
+        }
+
+        // Tangani lanjutan baris terpotong vertikal di atas halaman lanjutan (tanpa NIK baru)
+        if (preAnchorItems.length > 0 && rawRows.length > 0) {
+          const contRow = extractRowFromBand(preAnchorItems, sharedBounds, fileName, p);
+          const prevRow = rawRows[rawRows.length - 1];
+          if (contRow && !contRow.nik && (contRow.noFile === '-' || contRow.noFile === prevRow.noFile)) {
+            if (contRow.alamat && !prevRow.alamat.includes(contRow.alamat)) {
+              prevRow.alamat = `${prevRow.alamat} ${contRow.alamat}`.trim();
+            }
+            if (
+              contRow.rawKeterangan &&
+              !prevRow.rawKeterangan.toUpperCase().includes(contRow.rawKeterangan.toUpperCase())
+            ) {
+              prevRow.rawKeterangan = normalizeWhitespace(
+                `${prevRow.rawKeterangan} ${contRow.rawKeterangan}`
+              );
+            }
           }
         }
 
@@ -1360,11 +1404,7 @@ export async function parseExcludePdf(
       warnings,
     };
   } finally {
-    try {
-      await loadingTask.destroy();
-    } catch {
-      // ignore cleanup error
-    }
+    await destroy();
   }
 }
 

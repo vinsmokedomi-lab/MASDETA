@@ -296,7 +296,7 @@ const BAST_SUBITEM_SCORING_RULES: {
   },
   {
     code: 'TND',
-    strongKeywords: ['TENDA LIPAT', 'TENDA', 'KURSI PLASTIK', 'KURSI', 'TEROP'],
+    strongKeywords: ['TENDA LIPAT', 'TENDA PLASTIK', 'TENDA', 'KURSI PLASTIK', 'KURSI', 'TEROP'],
   },
   {
     code: 'LE',

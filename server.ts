@@ -2317,16 +2317,42 @@ async function startServer() {
         },
       };
 
+      const requestStartedAt = Date.now();
+      const HARD_DEADLINE_MS = 50_000;
+
+      const callWithDeadline = async (
+        callFn: () => Promise<Awaited<ReturnType<typeof ai.models.generateContent>>>
+      ) => {
+        const remainingMs = HARD_DEADLINE_MS - (Date.now() - requestStartedAt);
+        if (remainingMs <= 1500) {
+          throw new Error('TROUBLESHOOTING_EXTRACT_TIMEOUT');
+        }
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        try {
+          return await Promise.race([
+            callFn(),
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(new Error('TROUBLESHOOTING_EXTRACT_TIMEOUT')), remainingMs);
+            }),
+          ]);
+        } finally {
+          if (timer !== null) clearTimeout(timer);
+        }
+      };
+
       const runWithTransientRetry = async (
         callFn: () => Promise<Awaited<ReturnType<typeof ai.models.generateContent>>>
       ) => {
         let lastErr: unknown = null;
         for (let attempt = 0; attempt < 2; attempt += 1) {
           try {
-            return await callFn();
+            return await callWithDeadline(callFn);
           } catch (err: unknown) {
             lastErr = err;
             const errText = err instanceof Error ? err.message : String(err);
+            if (errText === 'TROUBLESHOOTING_EXTRACT_TIMEOUT') {
+              throw err;
+            }
             const isTransient =
               errText.includes('503') ||
               errText.includes('UNAVAILABLE') ||
@@ -2335,8 +2361,9 @@ async function startServer() {
               errText.includes('INTERNAL') ||
               errText.includes('fetch failed') ||
               errText.includes('ECONNRESET');
-            if (!isTransient || attempt === 1) break;
-            await new Promise((resolve) => setTimeout(resolve, 1200));
+            const elapsed = Date.now() - requestStartedAt;
+            if (!isTransient || attempt === 1 || elapsed > 20_000) break;
+            await new Promise((resolve) => setTimeout(resolve, 1000));
           }
         }
         throw lastErr ?? new Error('Gagal memanggil layanan ekstraksi PDF.');
@@ -2362,7 +2389,7 @@ async function startServer() {
             config: {
               systemInstruction:
                 'Anda adalah mesin ekstraksi tabel dokumen resmi BAST Dinas Indonesia yang sangat presisi. Selalu ekstrak semua baris dari halaman 1 sampai halaman terakhir secara lengkap dan akurat.',
-              thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
               responseMimeType: 'application/json',
               responseSchema: {
                 type: Type.OBJECT,
@@ -2431,7 +2458,7 @@ async function startServer() {
           config: {
             systemInstruction:
               'Anda adalah mesin ekstraksi tabel Daftar KPM Proposal yang sangat teliti. Ekstrak seluruh baris KPM non-kosong dari halaman 1 hingga halaman terakhir sesuai urutan tabel asli.',
-            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
             responseMimeType: 'application/json',
             responseSchema: {
               type: Type.OBJECT,
@@ -2486,6 +2513,14 @@ async function startServer() {
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       console.error('[Troubleshooting PDF Extract] Error:', msg);
+
+      if (msg.includes('TROUBLESHOOTING_EXTRACT_TIMEOUT')) {
+        res.status(504).json({
+          error:
+            'Waktu ekstraksi AI untuk PDF ini melebihi batas (timeout). Gunakan file PDF digital asli agar dapat diproses instan secara lokal tanpa server.',
+        });
+        return;
+      }
 
       if (msg.includes('503') || msg.includes('UNAVAILABLE') || msg.includes('high demand')) {
         res.status(503).json({

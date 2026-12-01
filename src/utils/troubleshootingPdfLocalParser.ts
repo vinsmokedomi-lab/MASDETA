@@ -1,16 +1,19 @@
 import { BastExtractedRow, ProposalExtractedRow } from './troubleshootingReconciler';
+import { loadPdfDocument, PdfjsModule } from './pdfJsLoader';
 
 export interface LocalProposalPdfParseResult {
   documentTitle: string;
   rows: ProposalExtractedRow[];
   summaryPengelola: { name: string; count: number }[];
   totalTextItems: number;
+  detectedWrongDocHint?: string;
 }
 
 export interface LocalBastPdfParseResult {
   documentTitle: string;
   rows: BastExtractedRow[];
   totalTextItems: number;
+  detectedWrongDocHint?: string;
 }
 
 interface PdfTextItem {
@@ -19,103 +22,6 @@ interface PdfTextItem {
   y: number;
   w: number;
   page: number;
-}
-
-type PdfjsModule = typeof import('pdfjs-dist/legacy/build/pdf.mjs');
-
-let pdfjsPromise: Promise<PdfjsModule> | null = null;
-let forceMainThreadWorker = false;
-
-async function ensureMainThreadWorkerGlobal(): Promise<void> {
-  const g = globalThis as unknown as { pdfjsWorker?: { WorkerMessageHandler?: unknown } };
-  if (g.pdfjsWorker?.WorkerMessageHandler) return;
-  // @ts-expect-error pdfjs-dist worker bundle does not ship TypeScript declarations
-  const workerMod = await import('pdfjs-dist/legacy/build/pdf.worker.min.mjs');
-  g.pdfjsWorker = workerMod;
-}
-
-async function getPdfjs(): Promise<PdfjsModule> {
-  if (!pdfjsPromise) {
-    pdfjsPromise = (async () => {
-      const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
-      if (typeof window !== 'undefined' && pdfjs.GlobalWorkerOptions) {
-        try {
-          const workerMod = await import('pdfjs-dist/legacy/build/pdf.worker.min.mjs?url');
-          if (workerMod && typeof workerMod.default === 'string' && workerMod.default) {
-            pdfjs.GlobalWorkerOptions.workerSrc = workerMod.default;
-          }
-        } catch {
-          forceMainThreadWorker = true;
-        }
-      }
-      return pdfjs;
-    })();
-  }
-  return pdfjsPromise;
-}
-
-async function openPdfWithTimeout(
-  pdfjs: PdfjsModule,
-  bytes: Uint8Array,
-  timeoutMs: number
-) {
-  const dataCopy = new Uint8Array(bytes);
-  const loadingTask = pdfjs.getDocument({
-    data: dataCopy,
-    useWorkerFetch: false,
-    disableFontFace: true,
-    verbosity: 0,
-  });
-
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  try {
-    const doc = await Promise.race([
-      loadingTask.promise,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          reject(new Error('PDF worker initialization timeout'));
-        }, timeoutMs);
-      }),
-    ]);
-    return {
-      pdfjs,
-      doc,
-      destroy: async () => {
-        try {
-          await loadingTask.destroy();
-        } catch {
-          // ignore cleanup error
-        }
-      },
-    };
-  } catch (err) {
-    try {
-      await loadingTask.destroy();
-    } catch {
-      // ignore cleanup error
-    }
-    throw err;
-  } finally {
-    if (timer !== null) clearTimeout(timer);
-  }
-}
-
-async function loadPdfDocument(bytes: Uint8Array) {
-  const pdfjs = await getPdfjs();
-
-  if (typeof window !== 'undefined' && !forceMainThreadWorker) {
-    try {
-      return await openPdfWithTimeout(pdfjs, bytes, 6000);
-    } catch {
-      // Worker URL bisa gagal dimuat (PWA offline / CSP / hosting path) -> fallback instan ke main-thread worker bundle
-      forceMainThreadWorker = true;
-    }
-  }
-
-  if (typeof window !== 'undefined') {
-    await ensureMainThreadWorkerGlobal();
-  }
-  return await openPdfWithTimeout(pdfjs, bytes, 15000);
 }
 
 function multiplyMatrix(a: number[], b: number[]): number[] {
@@ -489,6 +395,120 @@ function clusterItemsIntoHeaderCells(
     .sort((a, b) => a.minX - b.minX);
 }
 
+function extractBastHeaderCandidate(
+  bandItems: PdfTextItem[],
+  vLines: number[],
+  textItems: PdfTextItem[],
+  vpWidth: number
+): { headerMinY: number; headerMaxY: number; colBounds: BastColBounds } | null {
+  if (bandItems.length < 3 || bandItems.length > 40) return null;
+
+  const cells = clusterItemsIntoHeaderCells(bandItems, vLines);
+  const noCell = cells.find((c) => c.role === 'no');
+  const namaCell = cells.find((c) => c.role === 'nama');
+  const nikCell = cells.find((c) => c.role === 'nik');
+  const alamatCell = cells.find((c) => c.role === 'alamat');
+  const barangCell = cells.find((c) => c.role === 'barang');
+  let volCell = cells.find((c) => c.role === 'vol');
+
+  if (!volCell && barangCell) {
+    const volToken = bandItems.find(
+      (t) => t.x > barangCell.maxX - 2 && classifyBastHeaderCell(t.s) === 'vol'
+    );
+    if (volToken) {
+      volCell = {
+        text: volToken.s,
+        minX: volToken.x,
+        maxX: volToken.x + Math.max(volToken.w, 12),
+        minY: volToken.y,
+        maxY: volToken.y,
+        role: 'vol',
+      };
+    }
+  }
+
+  if (!noCell || !namaCell || !barangCell) return null;
+  if (!(noCell.minX < namaCell.minX && namaCell.minX < barangCell.minX)) return null;
+  if (alamatCell && !(namaCell.minX < alamatCell.minX && alamatCell.minX < barangCell.minX)) {
+    return null;
+  }
+  if (nikCell && !(namaCell.minX < nikCell.minX && nikCell.minX < barangCell.minX)) {
+    return null;
+  }
+
+  const nextAfterNamaCell = nikCell || alamatCell || barangCell;
+  const fallbackNoMaxX = (noCell.maxX + namaCell.minX) / 2 - 4;
+  const fallbackNamaMaxX = (namaCell.maxX + nextAfterNamaCell.minX) / 2 - 5;
+  const fallbackNikMaxX =
+    nikCell && alamatCell ? (nikCell.maxX + alamatCell.minX) / 2 - 4 : null;
+  const prevBeforeBarangCell = alamatCell || nikCell || namaCell;
+  const fallbackAlamatMaxX = (prevBeforeBarangCell.maxX + barangCell.minX) / 2 - 4;
+  const fallbackBarangMaxX = volCell
+    ? (barangCell.maxX + volCell.minX) / 2 - 2
+    : vpWidth;
+
+  const noMaxX = findVerticalDividerBetween(
+    vLines,
+    noCell.maxX,
+    namaCell.minX,
+    fallbackNoMaxX,
+    'leftmost',
+    textItems
+  );
+  const namaMaxX = findVerticalDividerBetween(
+    vLines,
+    namaCell.maxX,
+    nextAfterNamaCell.minX,
+    fallbackNamaMaxX,
+    'leftmost',
+    textItems
+  );
+  const nikMaxX =
+    nikCell && alamatCell
+      ? findVerticalDividerBetween(
+          vLines,
+          nikCell.maxX,
+          alamatCell.minX,
+          fallbackNikMaxX!,
+          'leftmost',
+          textItems
+        )
+      : null;
+  const alamatMaxX = findVerticalDividerBetween(
+    vLines,
+    prevBeforeBarangCell.maxX,
+    barangCell.minX,
+    fallbackAlamatMaxX,
+    'rightmost',
+    textItems
+  );
+  const barangMaxX = volCell
+    ? findVerticalDividerBetween(
+        vLines,
+        barangCell.maxX,
+        volCell.minX,
+        fallbackBarangMaxX,
+        'rightmost',
+        textItems
+      )
+    : vpWidth;
+
+  const matchedCells = [noCell, namaCell, nikCell, alamatCell, barangCell, volCell].filter(
+    (c): c is HeaderCellCluster => Boolean(c)
+  );
+  return {
+    headerMinY: Math.min(...matchedCells.map((c) => c.minY)),
+    headerMaxY: Math.max(...matchedCells.map((c) => c.maxY)),
+    colBounds: {
+      noMaxX,
+      namaMaxX,
+      nikMaxX,
+      alamatMaxX,
+      barangMaxX,
+    },
+  };
+}
+
 function detectBastHeaderOnPage(
   page: ParsedPageSnapshot
 ): { headerMinY: number; headerMaxY: number; colBounds: BastColBounds } | null {
@@ -501,97 +521,22 @@ function detectBastHeaderOnPage(
   );
 
   for (const yBase of uniqueYLevels) {
-    const bandItems = textItems.filter((t) => t.y >= yBase - 4 && t.y <= yBase + 26);
-    if (bandItems.length < 3 || bandItems.length > 40) continue;
+    // 1. Coba header 1-baris rapat lebih dulu (mencegah baris data pertama pada tabel rapat ikut tergabung)
+    const tightBand = textItems.filter((t) => t.y >= yBase - 4 && t.y <= yBase + 9);
+    const tightHit = extractBastHeaderCandidate(tightBand, vLines, textItems, vpWidth);
+    if (tightHit) return tightHit;
 
-    const cells = clusterItemsIntoHeaderCells(bandItems, vLines);
-    const noCell = cells.find((c) => c.role === 'no');
-    const namaCell = cells.find((c) => c.role === 'nama');
-    const nikCell = cells.find((c) => c.role === 'nik');
-    const alamatCell = cells.find((c) => c.role === 'alamat');
-    const barangCell = cells.find((c) => c.role === 'barang');
-    const volCell = cells.find((c) => c.role === 'vol');
-
-    if (!noCell || !namaCell || !barangCell) continue;
-    if (!(noCell.minX < namaCell.minX && namaCell.minX < barangCell.minX)) continue;
-    if (alamatCell && !(namaCell.minX < alamatCell.minX && alamatCell.minX < barangCell.minX)) {
-      continue;
-    }
-    if (nikCell && !(namaCell.minX < nikCell.minX && nikCell.minX < barangCell.minX)) {
-      continue;
-    }
-
-    const nextAfterNamaCell = nikCell || alamatCell || barangCell;
-    const fallbackNoMaxX = (noCell.maxX + namaCell.minX) / 2 - 4;
-    const fallbackNamaMaxX = (namaCell.maxX + nextAfterNamaCell.minX) / 2 - 5;
-    const fallbackNikMaxX =
-      nikCell && alamatCell ? (nikCell.maxX + alamatCell.minX) / 2 - 4 : null;
-    const prevBeforeBarangCell = alamatCell || nikCell || namaCell;
-    const fallbackAlamatMaxX = (prevBeforeBarangCell.maxX + barangCell.minX) / 2 - 4;
-    const fallbackBarangMaxX = volCell
-      ? (barangCell.maxX + volCell.minX) / 2 - 2
-      : vpWidth;
-
-    const noMaxX = findVerticalDividerBetween(
-      vLines,
-      noCell.maxX,
-      namaCell.minX,
-      fallbackNoMaxX,
-      'leftmost',
-      textItems
-    );
-    const namaMaxX = findVerticalDividerBetween(
-      vLines,
-      namaCell.maxX,
-      nextAfterNamaCell.minX,
-      fallbackNamaMaxX,
-      'leftmost',
-      textItems
-    );
-    const nikMaxX =
-      nikCell && alamatCell
-        ? findVerticalDividerBetween(
-            vLines,
-            nikCell.maxX,
-            alamatCell.minX,
-            fallbackNikMaxX!,
-            'leftmost',
-            textItems
-          )
-        : null;
-    const alamatMaxX = findVerticalDividerBetween(
-      vLines,
-      prevBeforeBarangCell.maxX,
-      barangCell.minX,
-      fallbackAlamatMaxX,
-      'rightmost',
-      textItems
-    );
-    const barangMaxX = volCell
-      ? findVerticalDividerBetween(
-          vLines,
-          barangCell.maxX,
-          volCell.minX,
-          fallbackBarangMaxX,
-          'rightmost',
-          textItems
-        )
-      : vpWidth;
-
-    const matchedCells = [noCell, namaCell, nikCell, alamatCell, barangCell, volCell].filter(
-      (c): c is HeaderCellCluster => Boolean(c)
-    );
-    return {
-      headerMinY: Math.min(...matchedCells.map((c) => c.minY)),
-      headerMaxY: Math.max(...matchedCells.map((c) => c.maxY)),
-      colBounds: {
-        noMaxX,
-        namaMaxX,
-        nikMaxX,
-        alamatMaxX,
-        barangMaxX,
-      },
-    };
+    // 2. Fallback untuk header multi-baris: saring baris data (NIK / barang BAST / satuan)
+    const multiBand = textItems.filter((t) => {
+      if (t.y < yBase - 4 || t.y > yBase + 22) return false;
+      const compact = t.s.replace(/[\s-]+/g, '');
+      if (/^\d{14,18}$/.test(compact)) return false;
+      if (t.y > yBase + 6 && /^\d+\s*(UNIT|SET|PAKET|BUAH|PCS|BH)$/i.test(t.s)) return false;
+      if (t.y > yBase + 6 && BAST_BARANG_KEYWORD_REGEX.test(t.s)) return false;
+      return true;
+    });
+    const multiHit = extractBastHeaderCandidate(multiBand, vLines, textItems, vpWidth);
+    if (multiHit) return multiHit;
   }
 
   return null;
@@ -625,7 +570,7 @@ function inferBastColBoundsFromData(pages: ParsedPageSnapshot[]): BastColBounds 
     }
   }
 
-  if (barangItems.length < 2 && nikItems.length < 2) return null;
+  if (barangItems.length < 2) return null;
 
   const barangMedianX = barangItems.length > 0 ? medianNumber(barangItems.map((t) => t.x)) : maxVpWidth * 0.65;
   const barangMaxEnd =
@@ -661,11 +606,14 @@ function inferBastColBoundsFromData(pages: ParsedPageSnapshot[]): BastColBounds 
   const fallbackNikMaxX = nikMedianEnd ? nikMedianEnd + 8 : null;
   const fallbackAlamatMaxX = barangMedianX - 8;
 
-  // Cari kolom VOL di kanan BARANG
+  // Cari kolom VOL di kanan BARANG (mendukung format "1" maupun "1 UNIT" / "6 UNIT")
   const volCandidates: PdfTextItem[] = [];
   for (const page of pages) {
     for (const t of page.textItems) {
-      if (t.x > barangMedianX + 35 && /^\d{1,3}$/.test(t.s)) {
+      if (
+        t.x > barangMedianX + 35 &&
+        /^\d{1,3}(?:\s*(?:UNIT|SET|PAKET|BUAH|PCS|BH|LSN|KOTAK|DUS))?$/i.test(t.s)
+      ) {
         volCandidates.push(t);
       }
     }
@@ -848,11 +796,73 @@ function bandHasBastIdentity(band: PdfTextItem[], colBounds: BastColBounds): boo
   return false;
 }
 
-interface BastPageBand {
-  items: PdfTextItem[];
-  isOpenTop: boolean;
-  isOpenBottom: boolean;
-  separatedFromPrevBand: boolean;
+function appendDeduplicatedText(existing: string, addition: string): string {
+  const prevClean = existing.replace(/\s+/g, ' ').trim();
+  const nextClean = addition.replace(/\s+/g, ' ').trim();
+  if (!nextClean) return prevClean;
+  if (!prevClean) return nextClean;
+
+  const prevUp = prevClean.toUpperCase();
+  const nextUp = nextClean.toUpperCase();
+
+  if (prevUp === nextUp || prevUp.endsWith(nextUp)) {
+    return prevClean;
+  }
+
+  // Hilangkan overlap >= 2 kata di perbatasan pindah halaman (mis. baris terpotong yang diulang di halaman berikutnya)
+  const prevWords = prevClean.split(' ');
+  const nextWords = nextClean.split(' ');
+  const prevWordsUp = prevUp.split(' ');
+  const nextWordsUp = nextUp.split(' ');
+  const maxOverlap = Math.min(prevWords.length, nextWords.length);
+  for (let len = maxOverlap; len >= 2; len -= 1) {
+    let matched = true;
+    for (let k = 0; k < len; k += 1) {
+      if (prevWordsUp[prevWordsUp.length - len + k] !== nextWordsUp[k]) {
+        matched = false;
+        break;
+      }
+    }
+    if (matched) {
+      const rem = nextWords.slice(len).join(' ').trim();
+      return rem ? `${prevClean} ${rem}` : prevClean;
+    }
+  }
+
+  return `${prevClean} ${nextClean}`;
+}
+
+function joinColumnItemsWithPageDedup(items: PdfTextItem[]): string {
+  if (items.length === 0) return '';
+  let acc = '';
+  let lastPage = items[0].page;
+
+  // Gabungkan per baris visual terlebih dahulu agar potongan X pada Y yang sama tidak terpecah
+  const lineGroups: { page: number; y: number; text: string }[] = [];
+  for (const it of items) {
+    const prevGrp = lineGroups[lineGroups.length - 1];
+    if (prevGrp && prevGrp.page === it.page && Math.abs(prevGrp.y - it.y) <= 2.5) {
+      prevGrp.text = `${prevGrp.text} ${it.s}`.replace(/\s+/g, ' ').trim();
+    } else {
+      lineGroups.push({ page: it.page, y: it.y, text: it.s.replace(/\s+/g, ' ').trim() });
+    }
+  }
+
+  for (const grp of lineGroups) {
+    if (!grp.text) continue;
+    if (grp.page > lastPage) {
+      acc = appendDeduplicatedText(acc, grp.text);
+      lastPage = grp.page;
+    } else {
+      const accUp = acc.toUpperCase();
+      const grpUp = grp.text.toUpperCase();
+      if (accUp && accUp.endsWith(grpUp) && grpUp.split(' ').length >= 2) {
+        continue;
+      }
+      acc = acc ? `${acc} ${grp.text}` : grp.text;
+    }
+  }
+  return acc.replace(/\s+/g, ' ').trim();
 }
 
 export async function parseBastPdfLocally(
@@ -911,7 +921,10 @@ export async function parseBastPdfLocally(
   let documentTitle = '';
   let colBounds: BastColBounds | null = null;
   let firstTablePageIdx = -1;
-  const headerByPage = new Map<number, { headerMinY: number; headerMaxY: number }>();
+  const headerByPage = new Map<
+    number,
+    { headerMinY: number; headerMaxY: number; colBounds: BastColBounds }
+  >();
 
   for (let idx = 0; idx < parsedPages.length; idx += 1) {
     const pg = parsedPages[idx];
@@ -920,6 +933,7 @@ export async function parseBastPdfLocally(
       headerByPage.set(pg.pageNum, {
         headerMinY: detected.headerMinY,
         headerMaxY: detected.headerMaxY,
+        colBounds: detected.colBounds,
       });
       if (!colBounds) {
         colBounds = detected.colBounds;
@@ -932,6 +946,24 @@ export async function parseBastPdfLocally(
           documentTitle = titleLines.slice(0, 2).join(' — ');
         }
       }
+    }
+  }
+
+  if (headerByPage.size === 0) {
+    const allUpperText = parsedPages
+      .flatMap((pg) => pg.textItems.map((t) => t.s.toUpperCase()))
+      .join(' ');
+    const looksLikeExclude =
+      /\bKETERANGAN\s+BANSOS\b|\bDESIL\b|\bJUDI\s*ONLINE\b|\bPBI\s*AKTIF\b/.test(allUpperText) &&
+      !/\b(?:NAMA\s+BARANG|JENIS\s+BARANG|BARANG\s+YANG\s+DISERAHKAN)\b/.test(allUpperText) &&
+      !BAST_BARANG_KEYWORD_REGEX.test(allUpperText);
+    if (looksLikeExclude) {
+      return {
+        documentTitle: documentTitle || fileName.replace(/\.pdf$/i, ''),
+        rows: [],
+        totalTextItems,
+        detectedWrongDocHint: `File "${fileName}" terlihat seperti berkas Exclude/DTSEN Dinas (memuat kolom Desil/Keterangan Bansos), bukan file PDF BAST Dinas.`,
+      };
     }
   }
 
@@ -958,7 +990,13 @@ export async function parseBastPdfLocally(
     }
   }
 
-  const allBands: BastPageBand[] = [];
+  const allBands: {
+    items: PdfTextItem[];
+    isOpenTop: boolean;
+    isOpenBottom: boolean;
+    separatedFromPrevBand: boolean;
+    pageBounds: BastColBounds;
+  }[] = [];
   const startIdx = firstTablePageIdx >= 0 ? firstTablePageIdx : 0;
 
   for (let idx = startIdx; idx < parsedPages.length; idx += 1) {
@@ -967,8 +1005,15 @@ export async function parseBastPdfLocally(
     const isFirstTablePage = idx === startIdx;
     const headerInfo = headerByPage.get(p) || null;
     const pageHasHeader = Boolean(headerInfo);
+    const pageBounds = headerInfo?.colBounds || colBounds;
 
-    let pageBands: BastPageBand[] = [];
+    const pageBands: {
+      items: PdfTextItem[];
+      isOpenTop: boolean;
+      isOpenBottom: boolean;
+      separatedFromPrevBand: boolean;
+      pageBounds: BastColBounds;
+    }[] = [];
 
     // Pilih hanya garis horizontal selebar tabel (mencakup kolom NO di kiri hingga minimal awal BARANG),
     // agar garis sub-baris internal di kolom BARANG tidak memotong 1 KPM menjadi 2 baris!
@@ -978,22 +1023,22 @@ export async function parseBastPdfLocally(
       .filter(
         (m) =>
           m.span >= minRowLineSpan &&
-          m.minX <= colBounds!.noMaxX + 12 &&
-          m.maxX >= colBounds!.alamatMaxX - 10
+          m.minX <= pageBounds.noMaxX + 12 &&
+          m.maxX >= pageBounds.alamatMaxX - 10
       )
       .map((m) => m.y);
     const effectiveHLines = fullRowHLines.length > 0 ? fullRowHLines : pg.hLines;
 
-    if (effectiveHLines.length >= 2 || (effectiveHLines.length === 1 && (!isFirstTablePage || !pageHasHeader))) {
-      // 1. Leading band di atas garis horizontal penuh pertama:
-      //    Menangkap lanjutan baris / identitas KPM di atas hal. lanjutan tanpa garis tutup atas,
-      //    maupun baris data pertama pada PDF tanpa header / tanpa garis tutup atas.
+    if (
+      effectiveHLines.length >= 2 ||
+      (effectiveHLines.length === 1 && (!isFirstTablePage || !pageHasHeader))
+    ) {
       if (!pageHasHeader) {
         const leadingItems = pg.textItems.filter((t) => t.y < effectiveHLines[0] - 0.5);
         const hasLeadingRowData =
           !isFirstTablePage ||
-          extractBastBandNo(leadingItems, colBounds!.noMaxX) !== null ||
-          bandHasBastIdentity(leadingItems, colBounds!);
+          extractBastBandNo(leadingItems, pageBounds.noMaxX) !== null ||
+          bandHasBastIdentity(leadingItems, pageBounds);
         if (
           leadingItems.length > 0 &&
           hasLeadingRowData &&
@@ -1005,11 +1050,11 @@ export async function parseBastPdfLocally(
             isOpenTop: true,
             isOpenBottom: false,
             separatedFromPrevBand: false,
+            pageBounds,
           });
         }
       }
 
-      // 2. Band tertutup di antara dua garis horizontal penuh
       for (let b = 0; b < effectiveHLines.length - 1; b += 1) {
         const y0 = effectiveHLines[b];
         const y1 = effectiveHLines[b + 1];
@@ -1025,12 +1070,11 @@ export async function parseBastPdfLocally(
             isOpenTop: false,
             isOpenBottom: false,
             separatedFromPrevBand: pageBands.length > 0,
+            pageBounds,
           });
         }
       }
 
-      // 3. Trailing band di bawah garis horizontal penuh terakhir:
-      //    Menangkap awal baris KPM baru yang terpotong page break (mis. KOMPOR 1000 di bawah garis tutup No. 56)
       const trailingItems = pg.textItems.filter(
         (t) => t.y >= effectiveHLines[effectiveHLines.length - 1] - 0.5
       );
@@ -1044,16 +1088,16 @@ export async function parseBastPdfLocally(
           isOpenTop: false,
           isOpenBottom: true,
           separatedFromPrevBand: pageBands.length > 0,
+          pageBounds,
         });
       }
     } else {
-      // Fallback untuk BAST tanpa garis border horizontal: kelompokkan menurut anchor NO
       const sortedItems = [...pg.textItems]
         .filter((t) => !headerInfo || t.y > headerInfo.headerMaxY + 2)
         .sort((a, b) => a.y - b.y || a.x - b.x);
       const noAnchors = sortedItems.filter(
         (t) =>
-          t.x <= colBounds!.noMaxX + 6 &&
+          t.x <= pageBounds.noMaxX + 6 &&
           (/^\d{1,4}$/.test(t.s) || /^\d{1,4}\s+[A-Z]/i.test(t.s))
       );
       if (noAnchors.length > 0) {
@@ -1068,6 +1112,7 @@ export async function parseBastPdfLocally(
             isOpenTop: !isFirstTablePage,
             isOpenBottom: false,
             separatedFromPrevBand: false,
+            pageBounds,
           });
         }
         for (let i = 0; i < noAnchors.length; i += 1) {
@@ -1086,6 +1131,7 @@ export async function parseBastPdfLocally(
               isOpenTop: false,
               isOpenBottom: i === noAnchors.length - 1,
               separatedFromPrevBand: pageBands.length > 0,
+              pageBounds,
             });
           }
         }
@@ -1095,33 +1141,28 @@ export async function parseBastPdfLocally(
           isOpenTop: true,
           isOpenBottom: true,
           separatedFromPrevBand: false,
+          pageBounds,
         });
       }
     }
 
-    // Gabungkan baris yang terpotong pindah halaman (page break):
-    // - Kasus A (seperti No. 57 FAHRI / No. 63):
-    //   Bawah hal. p punya fragmen awal barang (prevNo=null, !prevHasIdentity) di bawah garis pemisah penuh dari baris sebelumnya,
-    //   dan atas hal. p+1 punya No. 57 + NAMA + NIK + sisa barang -> WAJIB gabung MAJU ke baris No. 57 (walaupun ada border bawah)!
-    // - Kasus B (sebaliknya):
-    //   Bawah hal. p punya No & NAMA (prevNo != null),
-    //   dan atas hal. p+1 punya lanjutan alamat/barang tanpa No/NIK -> WAJIB gabung MUNDUR ke baris No tersebut!
-    // - Kasus C: Nomor urut sama di dua sisi page break atau kedua sisi open without conflict.
     if (!isFirstTablePage && allBands.length > 0 && pageBands.length > 0) {
       const prevBand = allBands[allBands.length - 1];
       const firstBand = pageBands[0];
-      const prevNo = extractBastBandNo(prevBand.items, colBounds.noMaxX);
-      const firstNo = extractBastBandNo(firstBand.items, colBounds.noMaxX);
-      const prevHasIdentity = bandHasBastIdentity(prevBand.items, colBounds);
-      const firstHasIdentity = bandHasBastIdentity(firstBand.items, colBounds);
+      const prevNo = extractBastBandNo(prevBand.items, prevBand.pageBounds.noMaxX);
+      const firstNo = extractBastBandNo(firstBand.items, firstBand.pageBounds.noMaxX);
+      const prevHasIdentity = bandHasBastIdentity(prevBand.items, prevBand.pageBounds);
+      const firstHasIdentity = bandHasBastIdentity(firstBand.items, firstBand.pageBounds);
 
       const caseAForwardOrphan =
         prevNo === null &&
-        !prevHasIdentity &&
         prevBand.separatedFromPrevBand &&
-        firstNo !== null;
+        firstNo !== null &&
+        (!prevHasIdentity || !firstHasIdentity);
       const caseBBackwardContinuation =
-        prevNo !== null && firstNo === null && !firstHasIdentity;
+        firstNo === null &&
+        !firstHasIdentity &&
+        (prevNo !== null || prevBand.isOpenBottom || firstBand.isOpenTop);
       const caseCOpenOrSameNo =
         (prevNo !== null && firstNo !== null && prevNo === firstNo) ||
         ((prevNo === null || firstNo === null) &&
@@ -1135,6 +1176,7 @@ export async function parseBastPdfLocally(
           isOpenTop: prevBand.isOpenTop,
           isOpenBottom: firstBand.isOpenBottom,
           separatedFromPrevBand: prevBand.separatedFromPrevBand,
+          pageBounds: firstNo !== null ? firstBand.pageBounds : prevBand.pageBounds,
         };
       }
     }
@@ -1148,13 +1190,14 @@ export async function parseBastPdfLocally(
 
   for (const bandObj of allBands) {
     const band = bandObj.items;
+    const bBounds = bandObj.pageBounds;
     if (band.length === 0 || isBastHeaderBand(band) || isBastFooterOrTitleBand(band)) continue;
 
     let noVal: number | null = null;
-    const namaParts: string[] = [];
+    const namaItems: PdfTextItem[] = [];
     const nikSpanTokens: string[] = [];
     let nikVal = '';
-    const alamatParts: string[] = [];
+    const alamatItems: PdfTextItem[] = [];
     const barangLineGroups = new Map<string, PdfTextItem[]>();
 
     const sorted = [...band].sort((a, b) => a.page - b.page || a.y - b.y || a.x - b.x);
@@ -1162,41 +1205,39 @@ export async function parseBastPdfLocally(
     for (const t of sorted) {
       const compactDigits = t.s.replace(/[\s-]+/g, '');
 
-      // 1) Deteksi NIK 14-18 digit eksplisit di rentang kolom NAMA..ALAMAT
       if (
         /^\d{14,18}$/.test(compactDigits) &&
-        t.x >= colBounds.noMaxX - 4 &&
-        t.x < colBounds.alamatMaxX + 5
+        t.x >= bBounds.noMaxX - 4 &&
+        t.x < bBounds.alamatMaxX + 5
       ) {
         if (!nikVal) nikVal = compactDigits;
         continue;
       }
 
-      // 2) Jika batas kolom NIK terpisah diketahui, kumpulkan potongan NIK
       if (
-        colBounds.nikMaxX !== null &&
-        t.x >= colBounds.namaMaxX - 2 &&
-        t.x < colBounds.nikMaxX + 2 &&
+        bBounds.nikMaxX !== null &&
+        t.x >= bBounds.namaMaxX - 2 &&
+        t.x < bBounds.nikMaxX + 2 &&
         /^[\d\s-]+$/.test(t.s)
       ) {
         nikSpanTokens.push(compactDigits);
         continue;
       }
 
-      if (t.x < colBounds.namaMaxX) {
+      if (t.x < bBounds.namaMaxX) {
         const mergedMatch = t.s.match(/^(\d{1,4})\s+(.+)$/);
-        if (mergedMatch && t.x <= colBounds.noMaxX + 5) {
+        if (mergedMatch && t.x <= bBounds.noMaxX + 5) {
           if (noVal === null) noVal = Number(mergedMatch[1]);
           const nm = mergedMatch[2].trim();
-          if (nm) namaParts.push(nm);
-        } else if (/^\d{1,4}$/.test(t.s) && t.x <= colBounds.noMaxX + 5) {
+          if (nm) namaItems.push({ ...t, s: nm });
+        } else if (/^\d{1,4}$/.test(t.s) && t.x <= bBounds.noMaxX + 5) {
           if (noVal === null) noVal = Number(t.s);
         } else {
-          namaParts.push(t.s);
+          namaItems.push(t);
         }
-      } else if (t.x < colBounds.alamatMaxX) {
-        alamatParts.push(t.s);
-      } else if (t.x < colBounds.barangMaxX) {
+      } else if (t.x < bBounds.alamatMaxX) {
+        alamatItems.push(t);
+      } else if (t.x < bBounds.barangMaxX) {
         const yBucket = `${t.page}:${Math.round(t.y / 3)}`;
         const lineArr = barangLineGroups.get(yBucket) || [];
         lineArr.push(t);
@@ -1211,18 +1252,25 @@ export async function parseBastPdfLocally(
       }
     }
 
-    // Gabungkan kata barang pada baris visual Y yang sama (mis. "KOMPOR" + "1000" -> "KOMPOR 1000")
-    // SEBELUM menyaring angka VOL/Satuan agar "1000" pada "KOMPOR 1000" tidak terbuang!
+    const namaStr = joinColumnItemsWithPageDedup(namaItems).toUpperCase();
+    const alamatStr = joinColumnItemsWithPageDedup(alamatItems);
+
+    // Gabungkan kata barang pada baris visual Y yang sama (mis. "KOMPOR" + "1000" -> "KOMPOR 1000"),
+    // lalu buang angka/satuan VOLUME eksplisit (mis. "1 UNIT", "6 UNIT", "UNIT") tanpa menghapus "KOMPOR 1000" atau "PANCI 30 CM".
     const barangParts: string[] = [];
     for (const lineArr of barangLineGroups.values()) {
       lineArr.sort((a, b) => a.x - b.x);
-      const lineText = lineArr
+      let lineText = lineArr
         .map((item) => item.s)
         .join(' ')
         .replace(/\s+/g, ' ')
         .trim();
       if (!lineText) continue;
+      lineText = lineText
+        .replace(/\s+\d+(?:[.,]\d+)?\s*(?:UNIT|SET|PAKET|BUAH|PCS|BH|LSN|KOTAK|DUS)$/i, '')
+        .trim();
       if (
+        !lineText ||
         /^\d+([.,]\d+)*$/.test(lineText) ||
         /^(UNIT|SET|PAKET|BUAH|PCS|BH|LSN|KOTAK|DUS)$/i.test(lineText)
       ) {
@@ -1235,44 +1283,37 @@ export async function parseBastPdfLocally(
 
     if (noVal !== null && Number.isFinite(noVal) && noVal > 0) {
       const prevRow = rows[rows.length - 1];
-      if (prevRow && prevRow.no === noVal && namaParts.length === 0) {
+      if (prevRow && prevRow.no === noVal && !namaStr) {
         if (!prevRow.nik && nikVal) prevRow.nik = nikVal;
-        const extraAlamat = alamatParts.join(' ').replace(/\s+/g, ' ').trim();
-        if (extraAlamat && !prevRow.alamat.includes(extraAlamat)) {
-          prevRow.alamat = `${prevRow.alamat} ${extraAlamat}`.trim();
+        if (alamatStr) {
+          prevRow.alamat = appendDeduplicatedText(prevRow.alamat, alamatStr);
         }
         for (const b of barangParts) {
           if (!prevRow.barangList.includes(b)) prevRow.barangList.push(b);
         }
-      } else if (namaParts.length > 0 || nikVal || barangParts.length > 0) {
+      } else if (namaStr || nikVal || barangParts.length > 0) {
         rows.push({
           no: noVal,
-          nama: namaParts.join(' ').replace(/\s+/g, ' ').trim().toUpperCase(),
+          nama: namaStr,
           nik: nikVal,
-          alamat: alamatParts.join(' ').replace(/\s+/g, ' ').trim(),
+          alamat: alamatStr,
           barangList: barangParts,
         });
       }
     } else if (rows.length > 0) {
-      // Band lanjutan tanpa nomor urut (sub-baris barang di dalam 1 KPM):
-      // Gabungkan ke baris KPM sebelumnya agar barangList tidak hilang!
       const prevRow = rows[rows.length - 1];
       if (!prevRow.nik && nikVal) {
         prevRow.nik = nikVal;
       }
-      if (namaParts.length > 0) {
-        const extraNama = namaParts.join(' ').replace(/\s+/g, ' ').trim().toUpperCase();
+      if (namaStr) {
         if (!prevRow.nama) {
-          prevRow.nama = extraNama;
-        } else if (extraNama && !prevRow.nama.includes(extraNama) && prevRow.barangList.length === 0) {
-          prevRow.nama = `${prevRow.nama} ${extraNama}`.trim();
+          prevRow.nama = namaStr;
+        } else if (!prevRow.nama.includes(namaStr) && prevRow.barangList.length === 0) {
+          prevRow.nama = appendDeduplicatedText(prevRow.nama, namaStr).toUpperCase();
         }
       }
-      if (alamatParts.length > 0) {
-        const extraAlamat = alamatParts.join(' ').replace(/\s+/g, ' ').trim();
-        if (extraAlamat && !prevRow.alamat.includes(extraAlamat)) {
-          prevRow.alamat = `${prevRow.alamat} ${extraAlamat}`.trim();
-        }
+      if (alamatStr) {
+        prevRow.alamat = appendDeduplicatedText(prevRow.alamat, alamatStr);
       }
       for (const b of barangParts) {
         if (!prevRow.barangList.includes(b)) {
@@ -1308,8 +1349,8 @@ export async function parseBastPdfLocally(
 
     if (sameNik || (sameName && (!existing.nik || !row.nik || existing.nik === row.nik))) {
       if (!existing.nik && row.nik) existing.nik = row.nik;
-      if (row.alamat && !existing.alamat.includes(row.alamat)) {
-        existing.alamat = `${existing.alamat} ${row.alamat}`.trim();
+      if (row.alamat) {
+        existing.alamat = appendDeduplicatedText(existing.alamat, row.alamat);
       }
       for (const b of row.barangList) {
         if (!existing.barangList.includes(b)) {
@@ -1531,16 +1572,28 @@ export async function parseProposalPdfLocally(
         const item = (cells.item || '').trim().toUpperCase();
         const nama = (cells.nama || '').trim().toUpperCase();
 
-        // Jika band lanjutan terpotong tanpa NO & ITEM (sambungan alamat/nama di awal halaman)
+        // Jika band lanjutan terpotong tanpa NO & ITEM (sambungan alamat/nama/kolom lain di awal halaman)
         if (!no && !item && rows.length > 0) {
           const last = rows[rows.length - 1];
           const extraNama = nama.replace(/\s+/g, ' ').trim();
           const extraAlamat = (cells.alamat || '').trim();
-          if (extraNama && !/^(HALAMAN|PAGE)\s+\d+/i.test(extraNama) && !last.nama.includes(extraNama)) {
-            last.nama = `${last.nama} ${extraNama}`.trim();
+          const extraRtRw = (cells.rtRw || '').trim();
+          const extraKel = (cells.kelurahan || '').trim();
+          const extraPeng = (cells.pengelola || '').trim();
+          if (extraNama && !/^(HALAMAN|PAGE)\s+\d+/i.test(extraNama)) {
+            last.nama = appendDeduplicatedText(last.nama, extraNama).toUpperCase();
           }
-          if (extraAlamat && !last.alamat.includes(extraAlamat)) {
-            last.alamat = `${last.alamat} ${extraAlamat}`.trim();
+          if (extraAlamat) {
+            last.alamat = appendDeduplicatedText(last.alamat, extraAlamat);
+          }
+          if (extraRtRw && !last.rtRw.includes(extraRtRw)) {
+            last.rtRw = appendDeduplicatedText(last.rtRw, extraRtRw);
+          }
+          if (extraKel && !last.kelurahan.includes(extraKel)) {
+            last.kelurahan = appendDeduplicatedText(last.kelurahan, extraKel);
+          }
+          if (extraPeng && !last.pengelola.includes(extraPeng)) {
+            last.pengelola = appendDeduplicatedText(last.pengelola, extraPeng);
           }
           continue;
         }
