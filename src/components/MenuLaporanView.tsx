@@ -322,8 +322,16 @@ export function MenuLaporanView({
     done: number;
     total: number;
     zoomed: number;
+    currentLabel?: string;
+  } | null>(null);
+  const [autoAdjustFeedback, setAutoAdjustFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
   } | null>(null);
   const autoAdjustAbortRef = useRef<AbortController | null>(null);
+  const isAutoAdjustingRef = useRef(false);
+  isAutoAdjustingRef.current = isAutoAdjusting;
+  const prevProposalIdForCropRef = useRef<string | undefined>(activeProposal?.id);
   const [editingCropCell, setEditingCropCell] = useState<{
     cropKey: string;
     title: string;
@@ -333,12 +341,25 @@ export function MenuLaporanView({
   } | null>(null);
 
   useEffect(() => {
-    setLocalPhotoCrops(savedPhotoCrops);
+    const switchedProposal = prevProposalIdForCropRef.current !== activeProposal?.id;
+    prevProposalIdForCropRef.current = activeProposal?.id;
+    if (switchedProposal) {
+      autoAdjustAbortRef.current?.abort();
+      setLocalPhotoCrops(savedPhotoCrops);
+      return;
+    }
+    if (!isAutoAdjustingRef.current) {
+      setLocalPhotoCrops(savedPhotoCrops);
+    }
   }, [activeProposal?.id, savedPhotoCrops]);
 
   useEffect(() => {
     setAutoAdjustEnabled(activeReportMeta?.autoAdjustEnabled ?? true);
   }, [activeProposal?.id, activeReportMeta?.autoAdjustEnabled]);
+
+  useEffect(() => {
+    setAutoAdjustFeedback(null);
+  }, [activeProposal?.id]);
 
   useEffect(() => {
     return () => {
@@ -491,13 +512,11 @@ export function MenuLaporanView({
     }
 
     if (tasks.length === 0) {
-      setExportFeedback({
-        type: 'success',
-        message:
-          scope === 'current_page'
-            ? 'Semua foto pada halaman ini sudah disesuaikan. Klik ikon crop pada foto untuk ubah manual atau pilih Analisis Ulang.'
-            : 'Semua foto pada proposal ini sudah disesuaikan.',
-      });
+      const msg =
+        scope === 'current_page'
+          ? 'Semua foto pada halaman ini sudah disesuaikan. Klik ikon crop pada foto untuk ubah manual atau pilih Analisis Ulang.'
+          : 'Semua foto pada proposal ini sudah disesuaikan.';
+      setAutoAdjustFeedback({ type: 'success', message: msg });
       return;
     }
 
@@ -505,76 +524,120 @@ export function MenuLaporanView({
     autoAdjustAbortRef.current = abortController;
     setIsAutoAdjusting(true);
     setExportFeedback(null);
-    setAutoAdjustProgress({ done: 0, total: tasks.length, zoomed: 0 });
+    setAutoAdjustFeedback(null);
+    setAutoAdjustProgress({
+      done: 0,
+      total: tasks.length,
+      zoomed: 0,
+      currentLabel: tasks[0]?.label,
+    });
 
     const workingMap: Record<string, PhotoSmartCropBox> = { ...localPhotoCrops };
+    let cursor = 0;
     let done = 0;
+    let succeeded = 0;
     let zoomed = 0;
     let failed = 0;
+    let consecutiveFailures = 0;
+    let lastErrorMsg = '';
     let fatalError: string | null = null;
+    let dirtySinceSave = 0;
 
-    const BATCH_SIZE = 3;
-    try {
-      for (let i = 0; i < tasks.length; i += BATCH_SIZE) {
-        if (abortController.signal.aborted) break;
-        const batch = tasks.slice(i, i + BATCH_SIZE);
-        const results = await Promise.allSettled(
-          batch.map((task) =>
-            detectReportPhotoSmartCrop({
-              docFile: task.docFile,
-              kind: task.kind,
-              label: task.label,
-              signal: abortController.signal,
-            }).then((crop) => ({ task, crop }))
-          )
+    const flushSave = (force = false) => {
+      if (dirtySinceSave === 0) return;
+      if (!force && dirtySinceSave < 3) return;
+      dirtySinceSave = 0;
+      persistPhotoCrops({ ...workingMap }, true);
+    };
+
+    const CONCURRENCY = Math.min(3, tasks.length);
+    const runWorker = async () => {
+      while (!abortController.signal.aborted && !fatalError) {
+        const idx = cursor;
+        cursor += 1;
+        if (idx >= tasks.length) break;
+        const task = tasks[idx];
+        setAutoAdjustProgress((prev) =>
+          prev ? { ...prev, currentLabel: task.label } : prev
         );
+        try {
+          const crop = await detectReportPhotoSmartCrop({
+            docFile: task.docFile,
+            kind: task.kind,
+            label: task.label,
+            signal: abortController.signal,
+          });
+          workingMap[task.cropKey] = crop;
+          succeeded += 1;
+          consecutiveFailures = 0;
+          dirtySinceSave += 1;
+          if (normalizePhotoSmartCropBox(crop)) {
+            zoomed += 1;
+          }
+          setLocalPhotoCrops({ ...workingMap });
+          setAutoAdjustEnabled(true);
+          flushSave(false);
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'AbortError') {
+            break;
+          }
+          const errMsg =
+            err instanceof Error
+              ? err.message
+              : 'Gagal menghubungi layanan Auto-Adjust Foto.';
+          failed += 1;
+          consecutiveFailures += 1;
+          lastErrorMsg = errMsg;
 
-        let batchUpdated = false;
-        for (const res of results) {
-          done += 1;
-          if (res.status === 'fulfilled') {
-            workingMap[res.value.task.cropKey] = res.value.crop;
-            batchUpdated = true;
-            if (normalizePhotoSmartCropBox(res.value.crop)) {
-              zoomed += 1;
-            }
-          } else {
-            const errMsg = res.reason instanceof Error ? res.reason.message : '';
-            if (/GEMINI_API_KEY|Kunci API|403|503/i.test(errMsg)) {
-              fatalError = errMsg;
-              abortController.abort();
-              break;
-            }
-            if (!(res.reason instanceof DOMException && res.reason.name === 'AbortError')) {
-              failed += 1;
-            }
+          const isConfigFatal = /GEMINI_API_KEY|Kunci API|belum aktif|tidak valid|403/i.test(
+            errMsg
+          );
+          const isRepeatedFailure =
+            (consecutiveFailures >= 3 && succeeded === 0) || consecutiveFailures >= 6;
+          if (isConfigFatal || isRepeatedFailure) {
+            fatalError =
+              succeeded > 0
+                ? `${errMsg} (${succeeded} foto berhasil sudah tersimpan — lanjutkan sisa foto beberapa saat lagi.)`
+                : errMsg;
+            abortController.abort();
+            break;
+          }
+        } finally {
+          if (!abortController.signal.aborted || succeeded + failed > done) {
+            done = Math.min(tasks.length, succeeded + failed);
+            setAutoAdjustProgress({
+              done,
+              total: tasks.length,
+              zoomed,
+              currentLabel: task.label,
+            });
           }
         }
-
-        if (batchUpdated) {
-          persistPhotoCrops({ ...workingMap }, true);
-        }
-        setAutoAdjustProgress({ done: Math.min(done, tasks.length), total: tasks.length, zoomed });
-        if (fatalError) break;
       }
+    };
+
+    try {
+      await Promise.all(Array.from({ length: CONCURRENCY }, () => runWorker()));
+      flushSave(true);
 
       if (fatalError) {
+        setAutoAdjustFeedback({ type: 'error', message: fatalError });
         setExportFeedback({ type: 'error', message: fatalError });
       } else if (abortController.signal.aborted) {
-        setExportFeedback({
-          type: 'success',
-          message: `Auto-Adjust dihentikan sementara (${done - failed} foto sudah tersimpan, ${zoomed} foto di-zoom rapih).`,
-        });
+        const msg = `Auto-Adjust dihentikan sementara (${succeeded} foto tersimpan, ${zoomed} foto dirapikan).`;
+        setAutoAdjustFeedback({ type: 'success', message: msg });
+        setExportFeedback({ type: 'success', message: msg });
       } else if (failed > 0) {
-        setExportFeedback({
-          type: 'error',
-          message: `Auto-Adjust selesai untuk ${tasks.length - failed}/${tasks.length} foto (${zoomed} foto dirapikan). ${failed} foto gagal dipindai — klik Auto-Adjust lagi untuk melengkapi sisanya.`,
-        });
+        const msg =
+          succeeded > 0
+            ? `Auto-Adjust selesai untuk ${succeeded}/${tasks.length} foto (${zoomed} foto dirapikan). ${failed} foto gagal dipindai${lastErrorMsg ? ` (${lastErrorMsg})` : ''} — klik Auto-Adjust lagi untuk melengkapi sisanya.`
+            : lastErrorMsg || `Gagal menjalankan Auto-Adjust untuk ${failed} foto.`;
+        setAutoAdjustFeedback({ type: 'error', message: msg });
+        setExportFeedback({ type: 'error', message: msg });
       } else {
-        setExportFeedback({
-          type: 'success',
-          message: `Auto-Adjust selesai: ${tasks.length} foto dianalisis, ${zoomed} foto dirapikan dengan mini-zoom otomatis.`,
-        });
+        const msg = `Auto-Adjust selesai: ${tasks.length} foto dianalisis, ${zoomed} foto dirapikan dengan mini-zoom otomatis.`;
+        setAutoAdjustFeedback({ type: 'success', message: msg });
+        setExportFeedback({ type: 'success', message: msg });
       }
     } finally {
       autoAdjustAbortRef.current = null;
@@ -589,9 +652,11 @@ export function MenuLaporanView({
 
   const handleResetAllCrops = () => {
     persistPhotoCrops({}, true);
+    const msg = 'Semua penyesuaian Auto-Adjust foto dikembalikan ke foto asli.';
+    setAutoAdjustFeedback({ type: 'success', message: msg });
     setExportFeedback({
       type: 'success',
-      message: 'Semua penyesuaian Auto-Adjust foto dikembalikan ke foto asli.',
+      message: msg,
     });
   };
 
@@ -1263,11 +1328,15 @@ export function MenuLaporanView({
                   {isAutoAdjusting && autoAdjustProgress ? (
                     <div className="space-y-2 rounded-xl border border-teal-200 bg-teal-50/60 p-3">
                       <div className="flex items-center justify-between gap-2 text-xs text-teal-900 tabular-nums">
-                        <span className="inline-flex items-center gap-1.5 font-semibold">
-                          <Loader2 className="h-3.5 w-3.5 animate-spin text-teal-700" />
-                          Mendeteksi subjek &amp; barang...
+                        <span className="inline-flex min-w-0 items-center gap-1.5 font-semibold">
+                          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-teal-700" />
+                          <span className="truncate">
+                            {autoAdjustProgress.currentLabel
+                              ? `Menganalisis ${autoAdjustProgress.currentLabel}...`
+                              : 'Mendeteksi subjek & barang...'}
+                          </span>
                         </span>
-                        <span className="font-bold">
+                        <span className="shrink-0 font-bold">
                           {autoAdjustProgress.done} / {autoAdjustProgress.total}
                         </span>
                       </div>
@@ -1320,6 +1389,24 @@ export function MenuLaporanView({
                               : `Auto-Adjust Semua (${photoAdjustStats.totalPhotos})`}
                         </span>
                       </button>
+                    </div>
+                  )}
+
+                  {autoAdjustFeedback && (
+                    <div
+                      role="status"
+                      className={`flex items-start gap-2 rounded-xl border px-3 py-2 text-xs leading-relaxed ${
+                        autoAdjustFeedback.type === 'success'
+                          ? 'border-teal-200 bg-teal-50 text-teal-900'
+                          : 'border-rose-200 bg-rose-50 text-rose-900'
+                      }`}
+                    >
+                      {autoAdjustFeedback.type === 'success' ? (
+                        <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-teal-700" />
+                      ) : (
+                        <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600" />
+                      )}
+                      <span className="flex-1">{autoAdjustFeedback.message}</span>
                     </div>
                   )}
 

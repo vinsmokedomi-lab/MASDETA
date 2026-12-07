@@ -1810,8 +1810,10 @@ async function startServer() {
 
   async function resolveImagePartForOcr(
     rawDescriptor: unknown,
-    label: string
+    label: string,
+    options?: { preferCompact?: boolean }
   ): Promise<{ inlineData: { mimeType: string; data: string } }> {
+    const preferCompact = Boolean(options?.preferCompact);
     const desc = (rawDescriptor && typeof rawDescriptor === 'object'
       ? rawDescriptor
       : {}) as OcrDescriptor;
@@ -1838,9 +1840,15 @@ async function startServer() {
     const candidates: string[] = [];
     const fileId = typeof desc.fileId === 'string' ? desc.fileId.trim() : '';
     if (fileId && /^[A-Za-z0-9_-]{10,120}$/.test(fileId)) {
-      candidates.push(`https://lh3.googleusercontent.com/d/${encodeURIComponent(fileId)}=w1200`);
-      candidates.push(`https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=w1400`);
-      candidates.push(`https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileId)}`);
+      if (preferCompact) {
+        candidates.push(`https://lh3.googleusercontent.com/d/${encodeURIComponent(fileId)}=w800`);
+        candidates.push(`https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=w900`);
+        candidates.push(`https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileId)}`);
+      } else {
+        candidates.push(`https://lh3.googleusercontent.com/d/${encodeURIComponent(fileId)}=w1200`);
+        candidates.push(`https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=w1400`);
+        candidates.push(`https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileId)}`);
+      }
     }
     if (typeof desc.url === 'string' && isAllowedOcrImageUrl(desc.url.trim())) {
       candidates.push(desc.url.trim());
@@ -1849,10 +1857,11 @@ async function startServer() {
       candidates.push(desc.thumbnailUrl.trim());
     }
 
+    const fetchTimeoutMs = preferCompact ? 10_000 : 15_000;
     for (const targetUrl of Array.from(new Set(candidates))) {
       try {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 15_000);
+        const timer = setTimeout(() => controller.abort(), fetchTimeoutMs);
         const resp = await fetch(targetUrl, {
           redirect: 'follow',
           signal: controller.signal,
@@ -2111,7 +2120,9 @@ async function startServer() {
     }
 
     try {
-      const imagePart = await resolveImagePartForOcr(photoRaw, label || 'Laporan');
+      const imagePart = await resolveImagePartForOcr(photoRaw, label || 'Laporan', {
+        preferCompact: true,
+      });
       const ai = new GoogleGenAI({
         apiKey,
         httpOptions: {
@@ -2150,46 +2161,102 @@ async function startServer() {
               '   - Jika foto sudah bersih, dekat, dan tidak ada tepi mengganggu, kembalikan area mendekati penuh (0, 0, 1000, 1000).',
             ].join('\n');
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: { parts: [imagePart, { text: promptText }] },
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              ymin: {
-                type: Type.INTEGER,
-                description: 'Batas atas kotak crop bersih pada skala 0-1000',
-              },
-              xmin: {
-                type: Type.INTEGER,
-                description: 'Batas kiri kotak crop bersih pada skala 0-1000',
-              },
-              ymax: {
-                type: Type.INTEGER,
-                description: 'Batas bawah kotak crop bersih pada skala 0-1000',
-              },
-              xmax: {
-                type: Type.INTEGER,
-                description: 'Batas kanan kotak crop bersih pada skala 0-1000',
-              },
-              hasFloorItem: {
-                type: Type.BOOLEAN,
-                description: 'True jika ada barang bantuan di lantai yang harus dijaga utuh',
-              },
-              reason: {
-                type: Type.STRING,
-                description: 'Penjelasan sangat singkat hasil crop (maks 8 kata, Bahasa Indonesia)',
-              },
-            },
-            required: ['ymin', 'xmin', 'ymax', 'xmax', 'hasFloorItem', 'reason'],
+      const responseSchema = {
+        type: Type.OBJECT,
+        properties: {
+          ymin: {
+            type: Type.INTEGER,
+            description: 'Batas atas kotak crop bersih pada skala 0-1000',
+          },
+          xmin: {
+            type: Type.INTEGER,
+            description: 'Batas kiri kotak crop bersih pada skala 0-1000',
+          },
+          ymax: {
+            type: Type.INTEGER,
+            description: 'Batas bawah kotak crop bersih pada skala 0-1000',
+          },
+          xmax: {
+            type: Type.INTEGER,
+            description: 'Batas kanan kotak crop bersih pada skala 0-1000',
+          },
+          hasFloorItem: {
+            type: Type.BOOLEAN,
+            description: 'True jika ada barang bantuan di lantai yang harus dijaga utuh',
+          },
+          reason: {
+            type: Type.STRING,
+            description: 'Penjelasan sangat singkat hasil crop (maks 8 kata, Bahasa Indonesia)',
           },
         },
-      });
+        required: ['ymin', 'xmin', 'ymax', 'xmax', 'hasFloorItem', 'reason'],
+      };
 
-      const rawText = (response.text || '').trim();
+      const modelAttempts: { model: string; thinkingLevel?: ThinkingLevel; timeoutMs: number }[] = [
+        { model: 'gemini-3.1-flash-lite', timeoutMs: 16_000 },
+        { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 18_000 },
+      ];
+
+      let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
+      let lastModelErr: unknown = null;
+
+      for (let attemptIdx = 0; attemptIdx < modelAttempts.length; attemptIdx += 1) {
+        const attempt = modelAttempts[attemptIdx];
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        try {
+          response = await Promise.race([
+            ai.models.generateContent({
+              model: attempt.model,
+              contents: { parts: [imagePart, { text: promptText }] },
+              config: {
+                ...(attempt.thinkingLevel
+                  ? { thinkingConfig: { thinkingLevel: attempt.thinkingLevel } }
+                  : {}),
+                responseMimeType: 'application/json',
+                responseSchema,
+              },
+            }),
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(new Error('SMART_CROP_TIMEOUT')), attempt.timeoutMs);
+            }),
+          ]);
+          lastModelErr = null;
+          break;
+        } catch (modelErr: unknown) {
+          lastModelErr = modelErr;
+          const errText = modelErr instanceof Error ? modelErr.message : String(modelErr);
+          if (/API_KEY_INVALID|PERMISSION_DENIED|403/i.test(errText)) {
+            break;
+          }
+          const isFallbackable =
+            errText.includes('SMART_CROP_TIMEOUT') ||
+            errText.includes('503') ||
+            errText.includes('UNAVAILABLE') ||
+            errText.includes('high demand') ||
+            errText.includes('429') ||
+            errText.includes('RESOURCE_EXHAUSTED') ||
+            errText.includes('500') ||
+            errText.includes('INTERNAL') ||
+            errText.includes('DEADLINE_EXCEEDED') ||
+            errText.includes('fetch failed') ||
+            errText.includes('ECONNRESET');
+          if (!isFallbackable || attemptIdx === modelAttempts.length - 1) {
+            break;
+          }
+        } finally {
+          if (timer !== null) clearTimeout(timer);
+        }
+      }
+
+      if (!response) {
+        throw lastModelErr ?? new Error('Gagal menganalisis foto untuk Auto-Adjust.');
+      }
+
+      const rawText = (response.text || '')
+        .trim()
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/\s*```$/i, '')
+        .trim();
       const parsed = JSON.parse(rawText || '{}') as {
         ymin?: number;
         xmin?: number;
@@ -2216,13 +2283,19 @@ async function startServer() {
         ymax = clamp(ymin + 0.42, 0.42, 1);
       }
 
-      let x = Number(xmin.toFixed(4));
-      let y = Number(ymin.toFixed(4));
-      let w = Number(clamp(xmax - xmin, 0.42, 1 - x).toFixed(4));
-      let h = Number(clamp(ymax - ymin, 0.42, 1 - y).toFixed(4));
+      const rawW = clamp(xmax - xmin, 0.42, 1);
+      const rawH = clamp(ymax - ymin, 0.42, 1);
+      const scale = clamp(Math.max(rawW, rawH), 0.42, 1);
+      const cx = (xmin + xmax) / 2;
+      const cy = (ymin + ymax) / 2;
 
-      // Jika area crop hampir penuh (>96% lebar & tinggi), rapikan sebagai utuh tanpa micro-crop
-      if (x <= 0.02 && y <= 0.02 && w >= 0.96 && h >= 0.96) {
+      let x = Number(clamp(cx - scale / 2, 0, 1 - scale).toFixed(4));
+      let y = Number(clamp(cy - scale / 2, 0, 1 - scale).toFixed(4));
+      let w = Number(scale.toFixed(4));
+      let h = Number(scale.toFixed(4));
+
+      // Jika area crop hampir penuh (>98.5% skala), rapikan sebagai utuh tanpa micro-crop
+      if (scale >= 0.985) {
         x = 0;
         y = 0;
         w = 1;
@@ -2248,6 +2321,7 @@ async function startServer() {
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      console.error('[SmartCrop] Error:', msg);
       if (/API_KEY_INVALID|PERMISSION_DENIED|403|401/i.test(msg)) {
         res.status(403).json({
           error:
@@ -2255,10 +2329,23 @@ async function startServer() {
         });
         return;
       }
+      if (/503|UNAVAILABLE|high demand/i.test(msg)) {
+        res.status(503).json({
+          error:
+            'Server AI sedang sibuk sementara (503). Tunggu beberapa detik lalu lanjutkan Auto-Adjust.',
+        });
+        return;
+      }
       if (/RESOURCE_EXHAUSTED|429/i.test(msg)) {
         res.status(429).json({
           error:
-            'Kuota pemindaian AI sedang penuh. Tunggu beberapa detik lalu lanjutkan Auto-Adjust foto yang tersisa.',
+            'Kuota pemindaian AI sedang penuh (429). Tunggu beberapa detik lalu lanjutkan Auto-Adjust foto yang tersisa.',
+        });
+        return;
+      }
+      if (/SMART_CROP_TIMEOUT|DEADLINE_EXCEEDED/i.test(msg)) {
+        res.status(504).json({
+          error: 'Waktu analisis foto oleh AI habis. Coba ulangi beberapa saat lagi.',
         });
         return;
       }

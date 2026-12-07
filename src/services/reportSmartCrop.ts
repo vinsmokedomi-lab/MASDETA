@@ -18,10 +18,62 @@ interface SmartCropDescriptor {
   thumbnailUrl?: string;
 }
 
+async function shrinkImageSourceForSmartCrop(
+  src: string,
+  maxDim = 900
+): Promise<{ base64: string; mimeType: string } | null> {
+  if (typeof window === 'undefined' || typeof document === 'undefined' || !src) {
+    return null;
+  }
+  return new Promise((resolve) => {
+    const img = new Image();
+    if (!src.startsWith('data:') && !src.startsWith('blob:') && !src.startsWith('/')) {
+      img.crossOrigin = 'anonymous';
+    }
+    const timer = window.setTimeout(() => resolve(null), 8000);
+    img.onload = () => {
+      window.clearTimeout(timer);
+      try {
+        const natW = img.naturalWidth || 0;
+        const natH = img.naturalHeight || 0;
+        if (natW < 1 || natH < 1) {
+          resolve(null);
+          return;
+        }
+        const scale = Math.min(1, maxDim / Math.max(natW, natH));
+        const cw = Math.max(1, Math.round(natW * scale));
+        const ch = Math.max(1, Math.round(natH * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = cw;
+        canvas.height = ch;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(null);
+          return;
+        }
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, cw, ch);
+        ctx.drawImage(img, 0, 0, cw, ch);
+        const jpegDataUrl = canvas.toDataURL('image/jpeg', 0.82);
+        resolve({ base64: jpegDataUrl, mimeType: 'image/jpeg' });
+      } catch {
+        resolve(null);
+      }
+    };
+    img.onerror = () => {
+      window.clearTimeout(timer);
+      resolve(null);
+    };
+    img.src = src;
+  });
+}
+
 async function buildSmartCropDescriptor(docFile: KpmDocumentFile): Promise<SmartCropDescriptor> {
   if (isLocalPendingDocument(docFile)) {
     const pendingDataUrl = await getPendingPhotoDataUrlByDoc(docFile).catch(() => null);
     if (pendingDataUrl && pendingDataUrl.startsWith('data:image/')) {
+      const shrunk = await shrinkImageSourceForSmartCrop(pendingDataUrl);
+      if (shrunk) return shrunk;
       const mimeMatch = pendingDataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,/);
       return {
         base64: pendingDataUrl,
@@ -31,6 +83,8 @@ async function buildSmartCropDescriptor(docFile: KpmDocumentFile): Promise<Smart
   }
 
   if (docFile.dataUrl && docFile.dataUrl.startsWith('data:image/')) {
+    const shrunk = await shrinkImageSourceForSmartCrop(docFile.dataUrl);
+    if (shrunk) return shrunk;
     const mimeMatch = docFile.dataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,/);
     return {
       base64: docFile.dataUrl,
@@ -39,6 +93,11 @@ async function buildSmartCropDescriptor(docFile: KpmDocumentFile): Promise<Smart
   }
 
   const directUrl = getDocumentDirectUrl(docFile);
+  if (directUrl && directUrl.startsWith('/') && !directUrl.startsWith('//')) {
+    const shrunk = await shrinkImageSourceForSmartCrop(directUrl);
+    if (shrunk) return shrunk;
+  }
+
   const thumbUrl = getDocumentThumbnailUrl(docFile);
   const fileId = extractDriveFileId(
     docFile.fileId || directUrl || thumbUrl || docFile.viewUrl || docFile.dataUrl
@@ -49,6 +108,37 @@ async function buildSmartCropDescriptor(docFile: KpmDocumentFile): Promise<Smart
     url: directUrl && directUrl.startsWith('https://') ? directUrl : undefined,
     thumbnailUrl: thumbUrl && thumbUrl.startsWith('https://') ? thumbUrl : undefined,
   };
+}
+
+function formatSmartCropErrorMessage(raw: string, status?: number): string {
+  const trimmed = String(raw || '').trim();
+  if (/API_KEY_INVALID|PERMISSION_DENIED/i.test(trimmed) || status === 403) {
+    return 'Kunci API Gemini tidak valid atau belum memiliki izin. Periksa GEMINI_API_KEY pada panel Settings > Secrets.';
+  }
+  if (/GEMINI_API_KEY|belum terpasang|belum aktif/i.test(trimmed)) {
+    return trimmed;
+  }
+  if (/503|UNAVAILABLE|high demand/i.test(trimmed) || status === 503) {
+    return 'Server AI sedang sibuk sementara (503). Tunggu beberapa detik lalu coba ulangi.';
+  }
+  if (/429|RESOURCE_EXHAUSTED/i.test(trimmed) || status === 429) {
+    return 'Kuota pemindaian AI sedang penuh (429). Tunggu beberapa detik lalu lanjutkan.';
+  }
+  if (/SMART_CROP_TIMEOUT|DEADLINE_EXCEEDED/i.test(trimmed) || status === 504) {
+    return 'Waktu analisis foto oleh AI habis. Coba ulangi beberapa saat lagi.';
+  }
+  if (trimmed.startsWith('{') && trimmed.includes('"error"')) {
+    try {
+      const parsed = JSON.parse(trimmed) as { error?: { message?: string; code?: number } };
+      const innerMsg = parsed?.error?.message || '';
+      if (innerMsg) {
+        return `Layanan Auto-Adjust Foto mengalami gangguan sementara (${parsed?.error?.code || status || 'AI'}). Coba ulangi sebentar lagi.`;
+      }
+    } catch {
+      // Fallback below
+    }
+  }
+  return trimmed || `Gagal menjalankan Auto-Adjust Foto${status ? ` (HTTP ${status})` : ''}.`;
 }
 
 export async function detectReportPhotoSmartCrop(params: {
@@ -113,19 +203,21 @@ export async function detectReportPhotoSmartCrop(params: {
         };
       }
 
-      const errMsg =
-        typeof data.error === 'string' && data.error
-          ? data.error
-          : `Gagal menjalankan Auto-Adjust Foto (HTTP ${resp.status}).`;
+      const rawErr = typeof data.error === 'string' ? data.error : '';
+      const errMsg = formatSmartCropErrorMessage(rawErr, resp.status);
 
-      // Jangan retry pada error konfigurasi / izin (400/403/503)
-      if (resp.status === 400 || resp.status === 403 || resp.status === 503) {
+      // Jangan retry pada error konfigurasi / izin / API key
+      const isPermanentConfigError =
+        resp.status === 400 ||
+        resp.status === 403 ||
+        /GEMINI_API_KEY|belum aktif|tidak valid/i.test(errMsg);
+      if (isPermanentConfigError) {
         throw new Error(errMsg);
       }
 
       lastError = new Error(errMsg);
       if (attempt === 0 && !params.signal?.aborted) {
-        await new Promise((r) => setTimeout(r, resp.status === 429 ? 1500 : 700));
+        await new Promise((r) => setTimeout(r, resp.status === 429 || resp.status === 503 ? 1400 : 700));
         continue;
       }
       throw lastError;
@@ -133,15 +225,19 @@ export async function detectReportPhotoSmartCrop(params: {
       if (params.signal?.aborted) {
         throw new DOMException('Proses Auto-Adjust dibatalkan.', 'AbortError');
       }
-      const message =
+      const rawMessage =
         err instanceof DOMException && err.name === 'AbortError'
           ? 'Waktu analisis foto habis. Coba ulangi.'
           : err instanceof Error
             ? err.message
             : 'Gagal menghubungi layanan Auto-Adjust Foto.';
+      const message = formatSmartCropErrorMessage(rawMessage);
       lastError = new Error(message);
-      if (attempt === 0 && !/GEMINI_API_KEY|Kunci API|tidak valid|403/i.test(message)) {
-        await new Promise((r) => setTimeout(r, 700));
+      if (
+        attempt === 0 &&
+        !/GEMINI_API_KEY|Kunci API|belum aktif|tidak valid|403/i.test(message)
+      ) {
+        await new Promise((r) => setTimeout(r, 800));
         continue;
       }
       throw lastError;

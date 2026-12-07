@@ -52,6 +52,7 @@ export function CroppedReportImage({ doc, alt, crop }: CroppedReportImageProps) 
         <DriveImage
           doc={doc}
           alt={alt}
+          loading="eager"
           onLoad={(e) => {
             const img = e.currentTarget;
             if (img.naturalWidth > 0 && img.naturalHeight > 0) {
@@ -94,6 +95,7 @@ export function CroppedReportImage({ doc, alt, crop }: CroppedReportImageProps) 
           <DriveImage
             doc={doc}
             alt={alt}
+            loading="eager"
             onLoad={(e) => {
               const img = e.currentTarget;
               if (img.naturalWidth > 0 && img.naturalHeight > 0) {
@@ -117,6 +119,7 @@ export function CroppedReportImage({ doc, alt, crop }: CroppedReportImageProps) 
         <DriveImage
           doc={doc}
           alt={alt}
+          loading="eager"
           onLoad={(e) => {
             const img = e.currentTarget;
             if (img.naturalWidth > 0 && img.naturalHeight > 0) {
@@ -141,6 +144,37 @@ interface ReportPhotoCropModalProps {
   onClose: () => void;
 }
 
+function cropToZoomPan(crop: PhotoSmartCropBox | null): {
+  zoomPct: number;
+  panXPct: number;
+  panYPct: number;
+  reason: string;
+  hasFloorItem: boolean;
+} {
+  const norm = normalizePhotoSmartCropBox(crop);
+  if (!norm) {
+    return {
+      zoomPct: 100,
+      panXPct: 50,
+      panYPct: 50,
+      reason: crop?.reason || '',
+      hasFloorItem: Boolean(crop?.hasFloorItem),
+    };
+  }
+  const scale = Math.max(0.4, Math.min(1, norm.w));
+  const zoomPct = Math.max(100, Math.min(220, Math.round(100 / scale)));
+  const maxOffset = Math.max(0.0001, 1 - scale);
+  const panXPct = Math.max(0, Math.min(100, Math.round((norm.x / maxOffset) * 100)));
+  const panYPct = Math.max(0, Math.min(100, Math.round((norm.y / maxOffset) * 100)));
+  return {
+    zoomPct,
+    panXPct,
+    panYPct,
+    reason: norm.reason || '',
+    hasFloorItem: Boolean(norm.hasFloorItem),
+  };
+}
+
 export function ReportPhotoCropModal({
   title,
   doc,
@@ -151,60 +185,57 @@ export function ReportPhotoCropModal({
   onSave,
   onClose,
 }: ReportPhotoCropModalProps) {
-  const normalizedInit = normalizePhotoSmartCropBox(initialCrop);
-  const [leftPct, setLeftPct] = useState<number>(Math.round((normalizedInit?.x ?? 0) * 100));
-  const [rightPct, setRightPct] = useState<number>(
-    Math.round((1 - ((normalizedInit?.x ?? 0) + (normalizedInit?.w ?? 1))) * 100)
-  );
-  const [topPct, setTopPct] = useState<number>(Math.round((normalizedInit?.y ?? 0) * 100));
-  const [bottomPct, setBottomPct] = useState<number>(
-    Math.round((1 - ((normalizedInit?.y ?? 0) + (normalizedInit?.h ?? 1))) * 100)
-  );
-  const [reasonNote, setReasonNote] = useState<string>(initialCrop?.reason || '');
-  const [hasFloorItem, setHasFloorItem] = useState<boolean>(Boolean(initialCrop?.hasFloorItem));
+  const initState = useMemo(() => cropToZoomPan(initialCrop), [initialCrop]);
+  const [zoomPct, setZoomPct] = useState<number>(initState.zoomPct);
+  const [panXPct, setPanXPct] = useState<number>(initState.panXPct);
+  const [panYPct, setPanYPct] = useState<number>(initState.panYPct);
+  const [reasonNote, setReasonNote] = useState<string>(initState.reason);
+  const [hasFloorItem, setHasFloorItem] = useState<boolean>(initState.hasFloorItem);
   const [detectError, setDetectError] = useState<string | null>(null);
   const [runningSingle, setRunningSingle] = useState(false);
 
-  const clampEdge = (val: number, opposite: number) => {
-    const maxVal = Math.max(0, 62 - opposite);
-    return Math.max(0, Math.min(maxVal, val));
-  };
+  const previewFrameRef = useRef<HTMLDivElement | null>(null);
+  const dragStateRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startPanX: number;
+    startPanY: number;
+    maxOffsetPxX: number;
+    maxOffsetPxY: number;
+  } | null>(null);
+
+  const scale = zoomPct <= 100 ? 1 : Math.max(0.45, Math.min(1, 100 / zoomPct));
+  const maxOffsetNorm = Math.max(0, 1 - scale);
+  const cropX = maxOffsetNorm * (panXPct / 100);
+  const cropY = maxOffsetNorm * (panYPct / 100);
+  const leftPct = cropX * 100;
+  const rightPct = Math.max(0, (1 - (cropX + scale)) * 100);
+  const topPct = cropY * 100;
+  const bottomPct = Math.max(0, (1 - (cropY + scale)) * 100);
 
   const draftCrop: PhotoSmartCropBox | null = useMemo(() => {
-    const x = leftPct / 100;
-    const y = topPct / 100;
-    const w = Math.max(0.35, (100 - leftPct - rightPct) / 100);
-    const h = Math.max(0.35, (100 - topPct - bottomPct) / 100);
+    if (zoomPct <= 100 || scale >= 0.985) return null;
     return normalizePhotoSmartCropBox({
-      x,
-      y,
-      w,
-      h,
+      x: cropX,
+      y: cropY,
+      w: scale,
+      h: scale,
       hasFloorItem,
       reason: reasonNote || 'Penyesuaian manual',
       photoSig,
       source: 'manual',
       updatedAt: new Date().toISOString(),
     });
-  }, [leftPct, rightPct, topPct, bottomPct, hasFloorItem, reasonNote, photoSig]);
+  }, [zoomPct, scale, cropX, cropY, hasFloorItem, reasonNote, photoSig]);
 
   const applyCropValues = (crop: PhotoSmartCropBox | null) => {
-    const norm = normalizePhotoSmartCropBox(crop);
-    if (!norm) {
-      setLeftPct(0);
-      setRightPct(0);
-      setTopPct(0);
-      setBottomPct(0);
-      setReasonNote('');
-      setHasFloorItem(false);
-      return;
-    }
-    setLeftPct(Math.round(norm.x * 100));
-    setRightPct(Math.round((1 - (norm.x + norm.w)) * 100));
-    setTopPct(Math.round(norm.y * 100));
-    setBottomPct(Math.round((1 - (norm.y + norm.h)) * 100));
-    setReasonNote(norm.reason || '');
-    setHasFloorItem(Boolean(norm.hasFloorItem));
+    const next = cropToZoomPan(crop);
+    setZoomPct(next.zoomPct);
+    setPanXPct(next.panXPct);
+    setPanYPct(next.panYPct);
+    setReasonNote(crop ? next.reason : '');
+    setHasFloorItem(crop ? next.hasFloorItem : false);
   };
 
   const handleRunAutoSingle = async () => {
@@ -239,6 +270,8 @@ export function ReportPhotoCropModal({
     onClose();
   };
 
+  const isZoomed = zoomPct > 100;
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 backdrop-blur-xs sm:p-5"
@@ -251,10 +284,10 @@ export function ReportPhotoCropModal({
         <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-4 py-3">
           <div className="min-w-0">
             <h3 className="truncate text-sm font-bold text-slate-900">
-              Atur Mini-Zoom &amp; Crop — {title}
+              Atur Mini-Zoom &amp; Posisi Frame — {title}
             </h3>
             <p className="text-[11px] text-slate-500">
-              Pangkas tepi kiri, kanan, atas, atau bawah yang tidak perlu tanpa memotong subjek &amp; barang bantuan.
+              Ukuran &amp; posisi frame terkunci seragam; zoom atau geser untuk merapikan fokus tanpa mengubah ukuran bingkai.
             </p>
           </div>
           <button
@@ -274,14 +307,58 @@ export function ReportPhotoCropModal({
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <p className="mb-1.5 text-[11px] font-semibold text-slate-600">
-                  Foto Asli + Batas Potong
+                  Foto Asli + Area Frame {isZoomed ? '(Seret untuk geser)' : ''}
                 </p>
                 <div className="relative flex aspect-[3/4] items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-slate-100 p-1">
-                  <div className="relative inline-flex max-h-full max-w-full">
+                  <div
+                    ref={previewFrameRef}
+                    onPointerDown={(e) => {
+                      if (!isZoomed || !previewFrameRef.current) return;
+                      const rect = previewFrameRef.current.getBoundingClientRect();
+                      const maxPxX = rect.width * maxOffsetNorm;
+                      const maxPxY = rect.height * maxOffsetNorm;
+                      if (maxPxX <= 1 && maxPxY <= 1) return;
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                      dragStateRef.current = {
+                        pointerId: e.pointerId,
+                        startX: e.clientX,
+                        startY: e.clientY,
+                        startPanX: panXPct,
+                        startPanY: panYPct,
+                        maxOffsetPxX: Math.max(1, maxPxX),
+                        maxOffsetPxY: Math.max(1, maxPxY),
+                      };
+                    }}
+                    onPointerMove={(e) => {
+                      const d = dragStateRef.current;
+                      if (!d || d.pointerId !== e.pointerId) return;
+                      const dx = e.clientX - d.startX;
+                      const dy = e.clientY - d.startY;
+                      setPanXPct(
+                        Math.max(0, Math.min(100, Math.round(d.startPanX + (dx / d.maxOffsetPxX) * 100)))
+                      );
+                      setPanYPct(
+                        Math.max(0, Math.min(100, Math.round(d.startPanY + (dy / d.maxOffsetPxY) * 100)))
+                      );
+                    }}
+                    onPointerUp={(e) => {
+                      if (dragStateRef.current?.pointerId === e.pointerId) {
+                        dragStateRef.current = null;
+                      }
+                    }}
+                    onPointerCancel={() => {
+                      dragStateRef.current = null;
+                    }}
+                    className={`relative inline-flex max-h-full max-w-full overflow-hidden select-none ${
+                      isZoomed ? 'cursor-move touch-none' : ''
+                    }`}
+                  >
                     <DriveImage
                       doc={doc}
                       alt={title}
-                      className="block max-h-[260px] max-w-full object-contain"
+                      loading="eager"
+                      draggable={false}
+                      className="block max-h-[260px] max-w-full object-contain pointer-events-none"
                     />
                     <div
                       className="pointer-events-none absolute border-2 border-teal-500 shadow-[0_0_0_9999px_rgba(15,23,42,0.45)]"
@@ -298,7 +375,7 @@ export function ReportPhotoCropModal({
 
               <div>
                 <p className="mb-1.5 text-[11px] font-semibold text-teal-800">
-                  Hasil Masuk Laporan PDF
+                  Hasil Frame Terkunci (PDF)
                 </p>
                 <div className="aspect-[3/4] overflow-hidden rounded-xl border border-teal-200 bg-white p-1.5">
                   <CroppedReportImage doc={doc} alt={title} crop={draftCrop} />
@@ -348,9 +425,9 @@ export function ReportPhotoCropModal({
               </button>
             )}
 
-            <div className="space-y-3 rounded-xl border border-slate-200 p-3">
+            <div className="space-y-3.5 rounded-xl border border-slate-200 p-3">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-slate-900">Pangkas Tepi Manual</span>
+                <span className="text-xs font-bold text-slate-900">Zoom &amp; Geser (Frame Terkunci)</span>
                 <button
                   type="button"
                   onClick={() => applyCropValues(null)}
@@ -362,64 +439,87 @@ export function ReportPhotoCropModal({
               </div>
 
               <div>
-                <div className="flex justify-between text-[11px] text-slate-600 tabular-nums">
-                  <span>Pangkas Kiri</span>
-                  <span className="font-semibold text-slate-900">{leftPct}%</span>
+                <div className="flex items-center justify-between text-[11px] text-slate-600 tabular-nums">
+                  <span>Tingkat Zoom</span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setZoomPct((z) => Math.max(100, z - 5))}
+                      disabled={zoomPct <= 100}
+                      className="inline-flex h-5 w-5 items-center justify-center rounded border border-slate-200 bg-white font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                      aria-label="Zoom out"
+                    >
+                      −
+                    </button>
+                    <span className="min-w-[38px] text-center font-semibold text-slate-900">
+                      {zoomPct}%
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setZoomPct((z) => Math.min(220, z + 5))}
+                      disabled={zoomPct >= 220}
+                      className="inline-flex h-5 w-5 items-center justify-center rounded border border-slate-200 bg-white font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                      aria-label="Zoom in"
+                    >
+                      +
+                    </button>
+                  </div>
                 </div>
                 <input
                   type="range"
-                  min={0}
-                  max={45}
-                  value={leftPct}
-                  onChange={(e) => setLeftPct(clampEdge(Number(e.target.value), rightPct))}
-                  className="mt-1 w-full accent-teal-700"
+                  min={100}
+                  max={220}
+                  step={1}
+                  value={zoomPct}
+                  onChange={(e) => setZoomPct(Number(e.target.value))}
+                  className="mt-1.5 w-full accent-teal-700"
                 />
               </div>
 
-              <div>
+              <div className={!isZoomed ? 'opacity-50' : ''}>
                 <div className="flex justify-between text-[11px] text-slate-600 tabular-nums">
-                  <span>Pangkas Kanan</span>
-                  <span className="font-semibold text-slate-900">{rightPct}%</span>
+                  <span>Geser Kiri ↔ Kanan</span>
+                  <span className="font-semibold text-slate-900">{panXPct}%</span>
                 </div>
                 <input
                   type="range"
                   min={0}
-                  max={45}
-                  value={rightPct}
-                  onChange={(e) => setRightPct(clampEdge(Number(e.target.value), leftPct))}
-                  className="mt-1 w-full accent-teal-700"
+                  max={100}
+                  disabled={!isZoomed}
+                  value={panXPct}
+                  onChange={(e) => setPanXPct(Number(e.target.value))}
+                  className="mt-1 w-full accent-teal-700 disabled:cursor-not-allowed"
                 />
               </div>
 
-              <div>
+              <div className={!isZoomed ? 'opacity-50' : ''}>
                 <div className="flex justify-between text-[11px] text-slate-600 tabular-nums">
-                  <span>Pangkas Atas</span>
-                  <span className="font-semibold text-slate-900">{topPct}%</span>
+                  <span>Geser Atas ↔ Bawah</span>
+                  <span className="font-semibold text-slate-900">{panYPct}%</span>
                 </div>
                 <input
                   type="range"
                   min={0}
-                  max={45}
-                  value={topPct}
-                  onChange={(e) => setTopPct(clampEdge(Number(e.target.value), bottomPct))}
-                  className="mt-1 w-full accent-teal-700"
+                  max={100}
+                  disabled={!isZoomed}
+                  value={panYPct}
+                  onChange={(e) => setPanYPct(Number(e.target.value))}
+                  className="mt-1 w-full accent-teal-700 disabled:cursor-not-allowed"
                 />
               </div>
 
-              <div>
-                <div className="flex justify-between text-[11px] text-slate-600 tabular-nums">
-                  <span>Pangkas Bawah (Kaki / Lantai)</span>
-                  <span className="font-semibold text-slate-900">{bottomPct}%</span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={45}
-                  value={bottomPct}
-                  onChange={(e) => setBottomPct(clampEdge(Number(e.target.value), topPct))}
-                  className="mt-1 w-full accent-teal-700"
-                />
-              </div>
+              {isZoomed && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPanXPct(50);
+                    setPanYPct(50);
+                  }}
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                >
+                  Tengahkan Posisi Foto
+                </button>
+              )}
             </div>
           </div>
         </div>

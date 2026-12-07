@@ -1176,26 +1176,43 @@ export function normalizePhotoSmartCropBox(
   crop?: PhotoSmartCropBox | null
 ): PhotoSmartCropBox | null {
   if (!crop || typeof crop !== 'object') return null;
-  const x = Number(crop.x);
-  const y = Number(crop.y);
-  const w = Number(crop.w);
-  const h = Number(crop.h);
-  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(w) || !Number.isFinite(h)) {
+  const rawX = Number(crop.x);
+  const rawY = Number(crop.y);
+  const rawW = Number(crop.w);
+  const rawH = Number(crop.h);
+  if (
+    !Number.isFinite(rawX) ||
+    !Number.isFinite(rawY) ||
+    !Number.isFinite(rawW) ||
+    !Number.isFinite(rawH)
+  ) {
     return null;
   }
-  const safeX = Math.max(0, Math.min(0.65, x));
-  const safeY = Math.max(0, Math.min(0.65, y));
-  const safeW = Math.max(0.3, Math.min(1 - safeX, w));
-  const safeH = Math.max(0.3, Math.min(1 - safeY, h));
-  if (safeX <= 0.005 && safeY <= 0.005 && safeW >= 0.99 && safeH >= 0.99) {
+
+  const clampedX = Math.max(0, Math.min(0.95, rawX));
+  const clampedY = Math.max(0, Math.min(0.95, rawY));
+  const clampedW = Math.max(0.05, Math.min(1 - clampedX, rawW));
+  const clampedH = Math.max(0.05, Math.min(1 - clampedY, rawH));
+
+  // Kunci rasio frame tetap (w === h dalam koordinat ternormalisasi 0..1) agar ukuran
+  // & posisi bingkai foto pada pratinjau maupun PDF selalu identik dan serasi.
+  const scale = Math.max(0.4, Math.min(1, Math.max(clampedW, clampedH)));
+  if (scale >= 0.985) {
     return null;
   }
+
+  const cx = clampedX + clampedW / 2;
+  const cy = clampedY + clampedH / 2;
+  const safeX = Number(Math.max(0, Math.min(1 - scale, cx - scale / 2)).toFixed(4));
+  const safeY = Number(Math.max(0, Math.min(1 - scale, cy - scale / 2)).toFixed(4));
+  const safeScale = Number(scale.toFixed(4));
+
   return {
     ...crop,
     x: safeX,
     y: safeY,
-    w: safeW,
-    h: safeH,
+    w: safeScale,
+    h: safeScale,
   };
 }
 
