@@ -11,6 +11,7 @@ import {
   ProposalTipe,
   WilayahKabKota,
 } from '../types/kpm';
+import { createEmptyProposalChecklist } from '../utils/proposalChecklist';
 
 export const TAHUN_OPTIONS = ['2023', '2024', '2025', '2026', '2027'];
 
@@ -277,15 +278,7 @@ export const INITIAL_PROPOSAL_FORM_VALUES: ProposalFormValues = {
   namaProgram: DEFAULT_PROPOSAL_PROGRAM_NAME,
   jumlahKpm: 66,
   status: 'unlocked',
-  checklist: {
-    docx: false,
-    dinas: false,
-    rab: false,
-    rt: false,
-    rw: false,
-    lurah: false,
-    camat: false,
-  },
+  checklist: createEmptyProposalChecklist(),
   catatan: '',
   documents: {},
 };

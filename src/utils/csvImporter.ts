@@ -19,6 +19,7 @@ import {
   resolveProposalDomicile,
   sanitizeDigits,
 } from './imageProcessor';
+import { createEmptyProposalChecklist } from './proposalChecklist';
 
 export interface CsvImportParams {
   csvText: string;
@@ -550,15 +551,7 @@ export function importProposalKpmFromCsv({
         namaProposal: first.record.proposal,
         jumlahKpm: Math.max(group.length, 66),
         status: 'unlocked',
-        checklist: {
-          docx: false,
-          dinas: false,
-          rab: false,
-          rt: false,
-          rw: false,
-          lurah: false,
-          camat: false,
-        },
+        checklist: createEmptyProposalChecklist(),
         catatan: `Diimpor otomatis dari CSV (${group.length} KPM).`,
         documents: {},
         createdAt: now,

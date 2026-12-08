@@ -37,6 +37,14 @@ import {
   normalizeProposalReportAlbum,
 } from './ProposalIntermezzoAlbumEditor';
 import { useIsDesktopWeb } from '../utils/platform';
+import {
+  AUTO_PROPOSAL_CHECKLIST_ITEMS,
+  MANUAL_PROPOSAL_CHECKLIST_ITEMS,
+  ManualProposalChecklistKey,
+  getProposalChecklistSummary,
+  normalizeProposalChecklist,
+  toggleManualProposalChecklistItem,
+} from '../utils/proposalChecklist';
 import { useOfflineStatus } from '../contexts/OfflineContext';
 
 interface ProposalFormProps {
@@ -62,65 +70,6 @@ interface ProposalFormProps {
 }
 
 type ProposalErrors = Partial<Record<'tahun' | 'tipe' | 'jumlahKpm', string>>;
-
-interface ToggleRowConfig {
-  key: 'docx' | 'dinas' | 'rab' | 'rt' | 'rw' | 'lurah' | 'camat';
-  label: string;
-  description: string;
-  linkedLabel?: string;
-  readOnly: boolean;
-}
-
-const TOGGLE_ROWS: ToggleRowConfig[] = [
-  {
-    key: 'dinas',
-    label: 'Dinas',
-    description: 'Proposal sudah diantar ke Dinas terkait',
-    readOnly: false,
-  },
-  {
-    key: 'docx',
-    label: 'DOCX (Berkas Proposal)',
-    description: 'Berkas proposal sudah dibuat & diunggah',
-    linkedLabel: 'Otomatis aktif saat Proposal OPD / Lurah & Camat diunggah',
-    readOnly: true,
-  },
-  {
-    key: 'rab',
-    label: 'RAB (Rencana Anggaran Biaya)',
-    description: 'Proposal sudah disertai berkas RAB',
-    linkedLabel: 'Otomatis aktif saat Berkas RAB diunggah',
-    readOnly: true,
-  },
-  {
-    key: 'rt',
-    label: 'Cap RT',
-    description: 'Foto cap pengesahan RT sudah diunggah',
-    linkedLabel: 'Otomatis aktif saat foto Cap RT diunggah',
-    readOnly: true,
-  },
-  {
-    key: 'rw',
-    label: 'Cap RW',
-    description: 'Foto cap pengesahan RW sudah diunggah',
-    linkedLabel: 'Otomatis aktif saat foto Cap RW diunggah',
-    readOnly: true,
-  },
-  {
-    key: 'lurah',
-    label: 'Cap Lurah',
-    description: 'Foto cap pengesahan Lurah sudah diunggah',
-    linkedLabel: 'Otomatis aktif saat foto Cap Lurah diunggah',
-    readOnly: true,
-  },
-  {
-    key: 'camat',
-    label: 'Cap Camat',
-    description: 'Foto cap pengesahan Camat sudah diunggah',
-    linkedLabel: 'Otomatis aktif saat foto Cap Camat diunggah',
-    readOnly: true,
-  },
-];
 
 function SwitchToggle({
   checked,
@@ -211,15 +160,7 @@ export function ProposalForm({
     namaProgram: resolvedInitialProgram,
     jumlahKpm: proposal.jumlahKpm ?? 66,
     status: proposal.status,
-    checklist: {
-      ...proposal.checklist,
-      docx: Boolean(proposal.documents?.proposalOpd || proposal.documents?.proposalLurahCamat),
-      rab: Boolean(proposal.documents?.rab),
-      rt: Boolean(proposal.documents?.capRt),
-      rw: Boolean(proposal.documents?.capRw),
-      lurah: Boolean(proposal.documents?.capLurah),
-      camat: Boolean(proposal.documents?.capCamat),
-    },
+    checklist: normalizeProposalChecklist(proposal.checklist, proposal.documents),
     catatan: proposal.catatan,
     documents: { ...proposal.documents },
   });
@@ -243,15 +184,7 @@ export function ProposalForm({
         DEFAULT_PROPOSAL_PROGRAM_NAME,
       jumlahKpm: proposal.jumlahKpm ?? 66,
       status: proposal.status,
-      checklist: {
-        ...proposal.checklist,
-        docx: Boolean(proposal.documents?.proposalOpd || proposal.documents?.proposalLurahCamat),
-        rab: Boolean(proposal.documents?.rab),
-        rt: Boolean(proposal.documents?.capRt),
-        rw: Boolean(proposal.documents?.capRw),
-        lurah: Boolean(proposal.documents?.capLurah),
-        camat: Boolean(proposal.documents?.capCamat),
-      },
+      checklist: normalizeProposalChecklist(proposal.checklist, proposal.documents),
       catatan: proposal.catatan,
       documents: { ...proposal.documents },
     });
@@ -274,19 +207,17 @@ export function ProposalForm({
     return Array.from(set).sort((a, b) => b.localeCompare(a));
   }, [yearOptions, existingProposals, values.tahun]);
 
-  const updateChecklist = (key: ToggleRowConfig['key'], nextVal: boolean) => {
-    if (key !== 'dinas' || isFormReadOnly) return;
-    setValues((prev) => {
-      const nextChecklist: ProposalChecklist = {
-        ...prev.checklist,
-        [key]: nextVal,
-        dinasAt: nextVal ? new Date().toISOString() : undefined,
-      };
-      return {
-        ...prev,
-        checklist: nextChecklist,
-      };
-    });
+  const checklistSummary = useMemo(
+    () => getProposalChecklistSummary(values.checklist, values.documents),
+    [values.checklist, values.documents]
+  );
+
+  const updateManualChecklist = (key: ManualProposalChecklistKey, nextVal: boolean) => {
+    if (isFormReadOnly) return;
+    setValues((prev) => ({
+      ...prev,
+      checklist: toggleManualProposalChecklistItem(prev.checklist, key, nextVal, prev.documents),
+    }));
   };
 
   const handleProposalDocChange = (
@@ -299,21 +230,7 @@ export function ProposalForm({
         ...prev.documents,
         [docKey]: file,
       };
-      const nextChecklist: ProposalChecklist = { ...prev.checklist };
-
-      if (docKey === 'proposalOpd' || docKey === 'proposalLurahCamat') {
-        nextChecklist.docx = Boolean(nextDocs.proposalOpd || nextDocs.proposalLurahCamat);
-      } else if (docKey === 'rab') {
-        nextChecklist.rab = Boolean(nextDocs.rab);
-      } else if (docKey === 'capRt') {
-        nextChecklist.rt = Boolean(nextDocs.capRt);
-      } else if (docKey === 'capRw') {
-        nextChecklist.rw = Boolean(nextDocs.capRw);
-      } else if (docKey === 'capLurah') {
-        nextChecklist.lurah = Boolean(nextDocs.capLurah);
-      } else if (docKey === 'capCamat') {
-        nextChecklist.camat = Boolean(nextDocs.capCamat);
-      }
+      const nextChecklist = normalizeProposalChecklist(prev.checklist, nextDocs);
 
       if (onQuickSyncProposalDocuments) {
         void onQuickSyncProposalDocuments(proposal.id, nextDocs, nextChecklist);
@@ -666,52 +583,104 @@ export function ProposalForm({
 
           {/* 02. Status Kelengkapan Proposal (Toggle Switches) */}
           <section className="rounded-2xl border border-slate-200 bg-white p-4">
-            <h2 className="text-sm font-bold text-slate-900">
-              02. Status Kelengkapan Proposal
-            </h2>
+            <div className="flex items-baseline justify-between gap-2">
+              <h2 className="text-sm font-bold text-slate-900">
+                02. Status Kelengkapan Proposal
+              </h2>
+              <span className="shrink-0 text-xs font-semibold text-teal-700 tabular-nums whitespace-nowrap">
+                {checklistSummary.doneCount} / {checklistSummary.totalCount}
+              </span>
+            </div>
             <p className="mt-0.5 text-xs text-slate-500">
-              Hanya status Dinas yang dapat diubah manual. Status lainnya otomatis aktif sesuai unggahan berkas &amp; foto cap.
+              Status pengantaran &amp; berkas penyaluran dapat diubah manual. Berkas proposal &amp; cap aktif otomatis dari unggahan.
             </p>
 
-            <div className="mt-4 divide-y divide-slate-100 rounded-xl border border-slate-200">
-              {TOGGLE_ROWS.map((row) => {
-                const isOn = values.checklist[row.key];
-                return (
-                  <div
-                    key={row.key}
-                    className="flex items-center justify-between gap-2.5 px-3 py-2.5"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
+            {/* Kelompok 1: Status Manual */}
+            <div className="mt-4">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                <span className="text-xs font-semibold text-slate-700">
+                  Pengantaran &amp; Berkas Penyaluran
+                </span>
+                <span className="text-[11px] font-medium text-slate-400 tabular-nums">
+                  {checklistSummary.manualDoneCount}/{checklistSummary.manualTotalCount} · Manual
+                </span>
+              </div>
+              <div className="divide-y divide-slate-100">
+                {MANUAL_PROPOSAL_CHECKLIST_ITEMS.map((row) => {
+                  const isOn = Boolean(values.checklist[row.key]);
+                  const recordedAt = values.checklist[row.timeKey];
+                  return (
+                    <div
+                      key={row.key}
+                      className="flex items-center justify-between gap-3 py-2.5"
+                    >
+                      <div className="min-w-0">
                         <p className="text-xs font-semibold text-slate-900">{row.label}</p>
-                        {row.readOnly && (
-                          <span className="text-xs font-medium text-slate-400">
-                            · Otomatis
-                          </span>
+                        <p className="text-[11px] text-slate-500">{row.description}</p>
+                        {isOn && recordedAt && (
+                          <p className="mt-0.5 flex items-center gap-1 text-[11px] text-teal-700 tabular-nums">
+                            <Clock className="h-3 w-3 shrink-0" />
+                            <span>
+                              {row.donePrefix}: {formatUploadDateTime(recordedAt)}
+                            </span>
+                          </p>
                         )}
                       </div>
-                      <p className="text-[11px] text-slate-500">{row.description}</p>
-                      {row.linkedLabel && (
-                        <p className="mt-0.5 text-xs text-teal-700 leading-tight">{row.linkedLabel}</p>
-                      )}
-                      {row.key === 'dinas' && isOn && values.checklist.dinasAt && (
-                        <p className="mt-0.5 flex items-center gap-1 text-xs text-teal-700 tabular-nums">
-                          <Clock className="h-3 w-3 shrink-0" />
-                          <span>Diantar: {formatUploadDateTime(values.checklist.dinasAt)}</span>
-                        </p>
-                      )}
-                    </div>
 
-                    <SwitchToggle
-                      checked={isOn}
-                      readOnly={row.readOnly}
-                      disabled={isFormReadOnly}
-                      label={row.label}
-                      onToggle={() => updateChecklist(row.key, !isOn)}
-                    />
-                  </div>
-                );
-              })}
+                      <SwitchToggle
+                        checked={isOn}
+                        disabled={isFormReadOnly}
+                        label={row.label}
+                        onToggle={() => updateManualChecklist(row.key, !isOn)}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Kelompok 2: Otomatis dari Unggahan */}
+            <div className="mt-4 border-t border-slate-200 pt-4">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                <span className="text-xs font-semibold text-slate-700">
+                  Berkas Proposal &amp; Cap
+                </span>
+                <span className="text-[11px] font-medium text-slate-400 tabular-nums">
+                  {checklistSummary.autoDoneCount}/{checklistSummary.autoTotalCount} · Otomatis
+                </span>
+              </div>
+              <div className="divide-y divide-slate-100">
+                {AUTO_PROPOSAL_CHECKLIST_ITEMS.map((row) => {
+                  const isOn = Boolean(values.checklist[row.key]);
+                  return (
+                    <div
+                      key={row.key}
+                      className="flex items-center justify-between gap-3 py-2.5"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+                          <p className="text-xs font-semibold text-slate-900">{row.label}</p>
+                          <span className="text-[11px] font-medium text-slate-400 whitespace-nowrap">
+                            · Otomatis
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-500">{row.description}</p>
+                        <p className="mt-0.5 text-[11px] text-teal-700/90 leading-snug">
+                          {row.linkedLabel}
+                        </p>
+                      </div>
+
+                      <SwitchToggle
+                        checked={isOn}
+                        readOnly
+                        disabled={isFormReadOnly}
+                        label={row.label}
+                        onToggle={() => {}}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           </section>
           </div>

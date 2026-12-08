@@ -2,6 +2,7 @@ import { ChangeEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
+  Camera,
   Check,
   ChevronDown,
   ChevronRight,
@@ -22,6 +23,7 @@ import {
   Users,
 } from 'lucide-react';
 import { DownloadPengelolaPanel } from './DownloadPengelolaPanel';
+import { DownloadPhotoRecapPanel } from './DownloadPhotoRecapPanel';
 import { DownloadStandalonePanel } from './DownloadStandalonePanel';
 import { uploadMediaToDrive } from '../services/driveManager';
 import { TAHUN_OPTIONS } from '../data/kpmOptions';
@@ -110,7 +112,7 @@ type DownloadPrintMode =
   | 'cat_nomor'
   | 'absensi';
 
-type DownloadHubMode = DownloadPrintMode | 'pengelola' | 'standalone';
+type DownloadHubMode = DownloadPrintMode | 'pengelola' | 'standalone' | 'rekap_foto';
 
 interface DownloadFormatCatalogItem {
   id: DownloadHubMode;
@@ -153,6 +155,14 @@ const DOWNLOAD_FORMAT_CATALOG: DownloadFormatCatalogItem[] = [
     subtitle: 'Ekspor KPM berstatus Menunggu (Database) atau Arsip Ditolak sesuai filter domisili.',
     formatNote: 'PDF F4 · Excel',
     Icon: Database,
+  },
+  {
+    id: 'rekap_foto',
+    group: 'data',
+    label: 'Rekap Foto Penerima',
+    subtitle: 'Cek & unduh daftar KPM yang belum atau sudah memiliki foto penerima per tahun anggaran.',
+    formatNote: 'PDF F4 · Excel',
+    Icon: Camera,
   },
   {
     id: 'kupon',
@@ -2582,7 +2592,7 @@ export function MenuDownloadView({
 
   const openDownloadMode = (mode: DownloadHubMode) => {
     setActiveHubMode(mode);
-    if (mode !== 'pengelola' && mode !== 'standalone') {
+    if (mode !== 'pengelola' && mode !== 'standalone' && mode !== 'rekap_foto') {
       setPrintMode(mode);
     }
     if (typeof window !== 'undefined') {
@@ -2807,6 +2817,17 @@ export function MenuDownloadView({
             ) : activeHubMode === 'standalone' ? (
               /* SUB-HALAMAN BARU 2: DATABASE KPM & ARSIP DITOLAK */
               <DownloadStandalonePanel
+                records={records}
+                proposals={proposals}
+                items={items}
+                pengelolaList={pengelolaList}
+                wilayahList={wilayahList}
+                reportTemplate={templateDraft}
+                proposalSlotMap={proposalSlotMap}
+              />
+            ) : activeHubMode === 'rekap_foto' ? (
+              /* SUB-HALAMAN BARU 3: REKAP FOTO PENERIMA */
+              <DownloadPhotoRecapPanel
                 records={records}
                 proposals={proposals}
                 items={items}

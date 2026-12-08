@@ -91,6 +91,10 @@ import {
   SAMPLE_KPM_RECORDS,
 } from './data/kpmOptions';
 import {
+  createEmptyProposalChecklist,
+  normalizeProposalChecklist,
+} from './utils/proposalChecklist';
+import {
   AppNotificationItem,
   BastTemplateConfig,
   CouponPrintConfig,
@@ -1746,16 +1750,7 @@ export default function App() {
               const docs = prop.documents || {};
               return {
                 ...prop,
-                checklist: {
-                  docx: Boolean(docs.proposalOpd || docs.proposalLurahCamat),
-                  dinas: Boolean(prop.checklist?.dinas),
-                  dinasAt: prop.checklist?.dinasAt,
-                  rab: Boolean(docs.rab),
-                  rt: Boolean(docs.capRt),
-                  rw: Boolean(docs.capRw),
-                  lurah: Boolean(docs.capLurah),
-                  camat: Boolean(docs.capCamat),
-                },
+                checklist: normalizeProposalChecklist(prop.checklist, docs),
               };
             })
           );
@@ -4404,15 +4399,7 @@ export default function App() {
         namaProposal: proposalName,
         jumlahKpm: 66,
         status: 'unlocked',
-        checklist: {
-          docx: false,
-          dinas: false,
-          rab: false,
-          rt: false,
-          rw: false,
-          lurah: false,
-          camat: false,
-        },
+        checklist: createEmptyProposalChecklist(),
         catatan: '',
         documents: {},
         createdAt: now,

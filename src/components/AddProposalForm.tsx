@@ -21,6 +21,7 @@ import {
 import { PlaceholderSelect } from './FormControls';
 import { ProposalProgramSelector } from './ProposalIntermezzoAlbumEditor';
 import { useIsDesktopWeb } from '../utils/platform';
+import { createEmptyProposalChecklist } from '../utils/proposalChecklist';
 import { useOfflineStatus } from '../contexts/OfflineContext';
 
 interface AddProposalFormProps {
@@ -146,15 +147,7 @@ export function AddProposalForm({
       namaProgram: namaProgram.trim() || DEFAULT_PROPOSAL_PROGRAM_NAME,
       jumlahKpm: parsedJumlah,
       status: 'unlocked',
-      checklist: {
-        docx: false,
-        dinas: false,
-        rab: false,
-        rt: false,
-        rw: false,
-        lurah: false,
-        camat: false,
-      },
+      checklist: createEmptyProposalChecklist(),
       catatan: '',
       documents: {},
     });

@@ -148,6 +148,16 @@ export interface ProposalChecklist {
   docx: boolean;
   dinas: boolean;
   dinasAt?: string;
+  laporanFoto?: boolean;
+  laporanFotoAt?: string;
+  bast?: boolean;
+  bastAt?: string;
+  sptjm?: boolean;
+  sptjmAt?: string;
+  absensiMakanMinum?: boolean;
+  absensiMakanMinumAt?: string;
+  absensiDinas?: boolean;
+  absensiDinasAt?: string;
   rab: boolean;
   rt: boolean;
   rw: boolean;

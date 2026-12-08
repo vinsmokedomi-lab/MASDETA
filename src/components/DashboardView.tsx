@@ -48,6 +48,7 @@ import {
   resolveProposalSlotStateForGroup,
 } from '../utils/imageProcessor';
 import { formatScheduleIndonesianDate, getTodayLocalIsoDate } from '../utils/pdfFormatHelpers';
+import { getProposalChecklistSummary } from '../utils/proposalChecklist';
 import { useIsDesktopWeb } from '../utils/platform';
 import { DriveImage } from './DriveImage';
 import { PresenceDot } from './PresenceDot';
@@ -115,6 +116,7 @@ interface ProposalMatrixRow {
   missingKtpCount: number;
   missingKkCount: number;
   checklistDone: number;
+  checklistTotal: number;
   missingChecklistLabels: string[];
   intermezzoCount: number;
   closingCount: number;
@@ -395,19 +397,10 @@ export function DashboardView({
         distributionState = 'sebagian';
       }
 
-      const checklistEntries: Array<[boolean, string]> = [
-        [prop.checklist.dinas, 'Antar Dinas'],
-        [prop.checklist.docx, 'Draft DOCX'],
-        [prop.checklist.rab, 'RAB'],
-        [prop.checklist.rt, 'Cap RT'],
-        [prop.checklist.rw, 'Cap RW'],
-        [prop.checklist.lurah, 'Cap Lurah'],
-        [prop.checklist.camat, 'Cap Camat'],
-      ];
-      const missingChecklistLabels = checklistEntries
-        .filter(([done]) => !done)
-        .map(([, label]) => label);
-      const checklistDone = checklistEntries.length - missingChecklistLabels.length;
+      const checklistSummary = getProposalChecklistSummary(prop.checklist, prop.documents);
+      const missingChecklistLabels = checklistSummary.missingLabels;
+      const checklistDone = checklistSummary.doneCount;
+      const checklistTotal = checklistSummary.totalCount;
 
       const album = proposalReportMetaMap[prop.id]?.album;
       const intermezzoCount =
@@ -447,6 +440,7 @@ export function DashboardView({
         missingKtpCount,
         missingKkCount,
         checklistDone,
+        checklistTotal,
         missingChecklistLabels,
         intermezzoCount,
         closingCount,
@@ -1650,7 +1644,7 @@ export function DashboardView({
                               <td className="max-w-[230px] px-3 py-2.5 align-middle">
                                 {row.missingChecklistLabels.length === 0 ? (
                                   <span className="font-medium text-teal-700 tabular-nums">
-                                    Lengkap 7/7
+                                    Lengkap {row.checklistTotal}/{row.checklistTotal}
                                   </span>
                                 ) : (
                                   <div>
@@ -1661,7 +1655,7 @@ export function DashboardView({
                                         : ''}
                                     </p>
                                     <p className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
-                                      Terpenuhi {row.checklistDone}/7 berkas
+                                      Terpenuhi {row.checklistDone}/{row.checklistTotal} berkas
                                     </p>
                                   </div>
                                 )}
@@ -1781,7 +1775,7 @@ export function DashboardView({
                             >
                               {summaryDeficits.length > 0
                                 ? `Kurang: ${summaryDeficits.join(' · ')}`
-                                : `Berkas lengkap 7/7 · Intermezzo ${row.intermezzoCount}/8`}
+                                : `Berkas lengkap ${row.checklistTotal}/${row.checklistTotal} · Intermezzo ${row.intermezzoCount}/8`}
                             </p>
                           </div>
                           <ChevronRight className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" />

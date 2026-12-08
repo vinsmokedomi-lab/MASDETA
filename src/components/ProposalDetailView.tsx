@@ -11,6 +11,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   ClipboardCheck,
   Clock,
   Database,
@@ -41,6 +42,12 @@ import {
   XCircle,
 } from 'lucide-react';
 import { INITIAL_WILAYAH_LIST } from '../data/kpmOptions';
+import {
+  ManualProposalChecklistKey,
+  getProposalChecklistSummary,
+  normalizeProposalChecklist,
+  toggleManualProposalChecklistItem,
+} from '../utils/proposalChecklist';
 import {
   BastTemplateConfig,
   DEFAULT_PEJABAT_LIST,
@@ -257,6 +264,9 @@ export function ProposalDetailView({
   const firstEmptySlotRef = useRef<HTMLDivElement | null>(null);
   const [confirmUndoOpen, setConfirmUndoOpen] = useState(false);
   const [undoBusy, setUndoBusy] = useState(false);
+  const [checklistExpanded, setChecklistExpanded] = useState(false);
+  const [togglingChecklistKey, setTogglingChecklistKey] =
+    useState<ManualProposalChecklistKey | null>(null);
   const [selectedHistoryEntry, setSelectedHistoryEntry] =
     useState<ProposalKpmHistoryEntry | null>(null);
   const [selectedReconcileEntry, setSelectedReconcileEntry] =
@@ -2079,15 +2089,36 @@ export function ProposalDetailView({
     }
   };
 
-  const buildChecklistForDocs = (nextDocs: ProposalDocuments): ProposalChecklist => ({
-    ...proposal.checklist,
-    docx: Boolean(nextDocs.proposalOpd || nextDocs.proposalLurahCamat),
-    rab: Boolean(nextDocs.rab),
-    rt: Boolean(nextDocs.capRt),
-    rw: Boolean(nextDocs.capRw),
-    lurah: Boolean(nextDocs.capLurah),
-    camat: Boolean(nextDocs.capCamat),
-  });
+  const buildChecklistForDocs = (nextDocs: ProposalDocuments): ProposalChecklist =>
+    normalizeProposalChecklist(proposal.checklist, nextDocs);
+
+  const checklistSummary = useMemo(
+    () => getProposalChecklistSummary(proposal.checklist, proposal.documents),
+    [proposal.checklist, proposal.documents]
+  );
+
+  const canQuickToggleChecklist = Boolean(
+    !isOffline && canUpdate && proposal.status !== 'locked' && onUpdateProposalDocuments
+  );
+
+  const handleToggleManualChecklistItem = async (
+    key: ManualProposalChecklistKey,
+    nextValue: boolean
+  ) => {
+    if (!canQuickToggleChecklist || !onUpdateProposalDocuments || togglingChecklistKey) return;
+    setTogglingChecklistKey(key);
+    try {
+      const nextChecklist = toggleManualProposalChecklistItem(
+        proposal.checklist,
+        key,
+        nextValue,
+        proposal.documents
+      );
+      await onUpdateProposalDocuments(proposal.id, proposal.documents || {}, nextChecklist);
+    } finally {
+      setTogglingChecklistKey(null);
+    }
+  };
 
   const handleTriggerDocUpload = (
     key: keyof ProposalDocuments,
@@ -2210,99 +2241,67 @@ export function ProposalDetailView({
     <>
         {/* Hero Overview Card */}
         <section className="rounded-3xl border border-slate-200 bg-white p-5">
-          <div className="space-y-2">
-            {/* Baris 1: Judul Proposal Penuh di Atas Container (font otomatis mengecil bila panjang) */}
-            <h2
-              ref={titleRef}
-              style={{ fontSize: `${titleFontPx}px` }}
-              className={`font-bold leading-snug tracking-tight text-slate-900 ${
-                allowTitleWrap ? 'whitespace-normal' : 'whitespace-nowrap'
-              }`}
-            >
-              {proposal.namaProposal}
-            </h2>
+          {/* Header: Judul + Status Kunci Halus + Baris Metadata Bersih */}
+          <div className="space-y-1.5">
+            <div className="flex items-start justify-between gap-3">
+              <h2
+                ref={titleRef}
+                style={{ fontSize: `${titleFontPx}px` }}
+                className={`min-w-0 flex-1 font-bold leading-snug tracking-tight text-slate-900 ${
+                  allowTitleWrap ? 'whitespace-normal' : 'whitespace-nowrap'
+                }`}
+              >
+                {proposal.namaProposal}
+              </h2>
 
-            {/* Baris 2: Tipe & Tahun + Status Terlaksana & Kunci */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2">
-              <p className="min-w-0 truncate text-xs font-semibold text-slate-700 tabular-nums whitespace-nowrap">
-                {proposal.tipe} · Tahun {proposal.tahun}
-              </p>
-
-              <div className="flex shrink-0 items-center gap-1.5">
-                {effectiveExecution.status === 'terlaksana' && (
-                  <div
-                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-emerald-600 px-2 py-1 text-[11px] font-semibold text-white"
-                    title={
-                      effectiveExecution.pembagianStatus?.formattedDate
-                        ? `Terlaksana · Jadwal Pembagian: ${effectiveExecution.pembagianStatus.formattedDate}`
-                        : 'Terlaksana (Kuota Item Dilindungi)'
-                    }
-                  >
-                    <CheckCircle2 className="h-3 w-3 shrink-0" />
-                    <span>Terlaksana</span>
-                  </div>
+              <span
+                className={`mt-1 inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-xs font-medium ${
+                  proposal.status === 'locked' ? 'text-slate-800' : 'text-teal-700'
+                }`}
+                title={
+                  proposal.status === 'locked'
+                    ? 'Proposal terkunci (hanya baca)'
+                    : 'Proposal terbuka untuk diedit'
+                }
+              >
+                {proposal.status === 'locked' ? (
+                  <>
+                    <Lock className="h-3.5 w-3.5 shrink-0" />
+                    <span>Terkunci</span>
+                  </>
+                ) : (
+                  <>
+                    <Unlock className="h-3.5 w-3.5 shrink-0" />
+                    <span>Terbuka</span>
+                  </>
                 )}
-                {effectiveExecution.status === 'pending' && (
-                  <div
-                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-amber-500 px-2 py-1 text-[11px] font-semibold text-white"
-                    title="Status Pelaksanaan: Pending"
-                  >
-                    <Clock className="h-3 w-3 shrink-0" />
-                    <span>Pending</span>
-                  </div>
-                )}
-                {effectiveExecution.status === 'batal' && (
-                  <div
-                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-rose-600 px-2 py-1 text-[11px] font-semibold text-white"
-                    title="Status Pelaksanaan: Batal"
-                  >
-                    <XCircle className="h-3 w-3 shrink-0" />
-                    <span>Batal</span>
-                  </div>
-                )}
-
-                <div
-                  className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 py-1 text-[11px] font-semibold ${
-                    proposal.status === 'locked'
-                      ? 'bg-slate-900 text-white'
-                      : 'bg-teal-50 text-teal-800'
-                  }`}
-                >
-                  {proposal.status === 'locked' ? (
-                    <>
-                      <Lock className="h-3 w-3 shrink-0" />
-                      <span>Terkunci</span>
-                    </>
-                  ) : (
-                    <>
-                      <Unlock className="h-3 w-3 shrink-0" />
-                      <span>Terbuka</span>
-                    </>
-                  )}
-                </div>
-              </div>
+              </span>
             </div>
 
-            {/* Baris 3 & 4: Status & Waktu Pembaruan (1 baris rapi) */}
-            <div className="space-y-1">
-              <p className="flex items-center gap-1 overflow-hidden whitespace-nowrap text-xs text-slate-600">
-                <span className="shrink-0">Status :</span>
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-slate-500">
+              <p className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 tabular-nums">
+                <span className="font-medium text-slate-700">{proposal.tipe}</span>
+                <span className="text-slate-300" aria-hidden="true">·</span>
+                <span>Tahun {proposal.tahun}</span>
+                <span className="text-slate-300" aria-hidden="true">·</span>
                 <span
-                  className={`truncate ${
+                  className={
                     proposal.checklist.dinas
-                      ? 'font-semibold text-teal-700'
-                      : 'font-medium text-slate-700'
-                  }`}
+                      ? 'font-medium text-teal-700'
+                      : 'text-slate-500'
+                  }
                 >
-                  {proposal.checklist.dinas ? 'Sudah diantar ke Dinas' : 'Belum diantar ke Dinas'}
+                  {proposal.checklist.dinas ? 'Sudah ke Dinas' : 'Belum ke Dinas'}
                 </span>
               </p>
-              <p className="truncate whitespace-nowrap text-xs text-slate-400 tabular-nums">
+
+              <p className="shrink-0 whitespace-nowrap text-[11px] text-slate-400 tabular-nums">
                 Diperbarui {formatUploadDateTime(proposal.updatedAt)}
               </p>
             </div>
           </div>
 
+          {/* KPI Strip */}
           <div className="mt-4 grid grid-cols-3 divide-x divide-slate-100 border-t border-b border-slate-100 py-3.5">
             <div className="flex flex-col items-center justify-center px-1.5 text-center">
               <p className="whitespace-nowrap text-[11px] font-medium leading-tight text-slate-500">
@@ -2333,74 +2332,225 @@ export function ProposalDetailView({
             </div>
           </div>
 
-          {/* Document Checklist Inline Strip */}
-          <div className="mt-3.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
-            {[
-              {
-                label: 'DOCX',
-                done: Boolean(proposal.documents?.proposalOpd || proposal.documents?.proposalLurahCamat),
-              },
-              { label: 'RAB', done: Boolean(proposal.documents?.rab) },
-              { label: 'Cap RT', done: Boolean(proposal.documents?.capRt) },
-              { label: 'Cap RW', done: Boolean(proposal.documents?.capRw) },
-              { label: 'Cap Lurah', done: Boolean(proposal.documents?.capLurah) },
-              { label: 'Cap Camat', done: Boolean(proposal.documents?.capCamat) },
-            ].map((item) => (
-              <span
-                key={item.label}
-                className={`inline-flex items-center gap-1 font-medium ${
-                  item.done ? 'text-teal-700' : 'text-slate-400'
-                }`}
-              >
-                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                {item.label}
-              </span>
-            ))}
+          {/* Kelengkapan Berkas: Progress Bar Ringkas + Rincian Lipat (Tanpa Ramai Centang) */}
+          <div className="mt-3.5">
+            <button
+              type="button"
+              onClick={() => setChecklistExpanded((prev) => !prev)}
+              aria-expanded={checklistExpanded}
+              className="group block w-full text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700 rounded-lg"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-800">
+                  Kelengkapan Berkas
+                </span>
+                <span className="inline-flex shrink-0 items-center gap-1.5 text-xs tabular-nums whitespace-nowrap">
+                  <span
+                    className={`font-semibold ${
+                      checklistSummary.doneCount === checklistSummary.totalCount
+                        ? 'text-teal-700'
+                        : 'text-slate-700'
+                    }`}
+                  >
+                    {checklistSummary.doneCount}/{checklistSummary.totalCount}
+                  </span>
+                  <span className="text-slate-300" aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-0.5 font-medium text-slate-500 transition-colors group-hover:text-teal-700">
+                    <span>{checklistExpanded ? 'Tutup' : 'Rincian'}</span>
+                    {checklistExpanded ? (
+                      <ChevronUp className="h-3.5 w-3.5 shrink-0" />
+                    ) : (
+                      <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                    )}
+                  </span>
+                </span>
+              </div>
+
+              <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+                <div
+                  className="h-full rounded-full bg-teal-600 transition-all duration-300"
+                  style={{
+                    width: `${
+                      checklistSummary.totalCount > 0
+                        ? Math.round((checklistSummary.doneCount / checklistSummary.totalCount) * 100)
+                        : 0
+                    }%`,
+                  }}
+                />
+              </div>
+
+              {!checklistExpanded && (
+                <p
+                  className={`mt-1.5 truncate text-[11px] ${
+                    checklistSummary.doneCount === checklistSummary.totalCount
+                      ? 'font-medium text-teal-700'
+                      : checklistSummary.doneCount > 0
+                        ? 'text-slate-500'
+                        : 'text-slate-400'
+                  }`}
+                >
+                  {checklistSummary.doneCount === checklistSummary.totalCount
+                    ? 'Semua berkas proposal & penyaluran sudah lengkap'
+                    : checklistSummary.doneCount > 0
+                      ? `Lengkap: ${checklistSummary.doneLabels.slice(0, 4).join(' · ')}${
+                          checklistSummary.doneLabels.length > 4
+                            ? ` +${checklistSummary.doneLabels.length - 4}`
+                            : ''
+                        }`
+                      : 'Belum ada berkas atau status penyaluran yang selesai'}
+                </p>
+              )}
+            </button>
+
+            {checklistExpanded && (
+              <div className="mt-3 space-y-3.5 border-t border-slate-100 pt-3">
+                {/* Pengantaran & Berkas Penyaluran (Manual — bisa diubah langsung) */}
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-slate-600">
+                      Pengantaran &amp; Berkas Penyaluran
+                    </span>
+                    <span className="text-[11px] text-slate-400 tabular-nums">
+                      {checklistSummary.manualDoneCount}/{checklistSummary.manualTotalCount}
+                      {canQuickToggleChecklist ? ' · Ketuk untuk ubah' : ''}
+                    </span>
+                  </div>
+
+                  <div className="mt-2 grid grid-cols-1 gap-x-5 sm:grid-cols-2">
+                    {checklistSummary.manualItems.map((item) => {
+                      const isBusy = togglingChecklistKey === item.key;
+                      const isClickable = canQuickToggleChecklist && !togglingChecklistKey;
+                      return (
+                        <button
+                          key={item.key}
+                          type="button"
+                          disabled={!isClickable}
+                          onClick={() => handleToggleManualChecklistItem(item.key, !item.done)}
+                          className={`flex min-h-[36px] items-center justify-between gap-2 border-b border-slate-100 py-1.5 text-left transition-colors ${
+                            isClickable
+                              ? 'cursor-pointer hover:bg-slate-50/80'
+                              : 'cursor-default'
+                          }`}
+                        >
+                          <span
+                            className={`truncate text-xs ${
+                              item.done
+                                ? 'font-medium text-slate-900'
+                                : 'text-slate-500'
+                            }`}
+                          >
+                            {item.label}
+                          </span>
+                          <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] whitespace-nowrap">
+                            {isBusy ? (
+                              <Loader2 className="h-3 w-3 animate-spin text-teal-700" />
+                            ) : (
+                              <span
+                                className={
+                                  item.done
+                                    ? 'font-semibold text-teal-700'
+                                    : 'font-medium text-slate-400'
+                                }
+                              >
+                                {item.done ? 'Sudah' : 'Belum'}
+                              </span>
+                            )}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Berkas Proposal & Cap (Otomatis dari unggahan) */}
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-slate-600">
+                      Berkas Proposal &amp; Cap
+                    </span>
+                    <div className="flex items-center gap-2 text-[11px] tabular-nums">
+                      <span className="text-slate-400">
+                        {checklistSummary.autoDoneCount}/{checklistSummary.autoTotalCount}
+                      </span>
+                      {canUpdate && !isOffline && proposal.status !== 'locked' && (
+                        <>
+                          <span className="text-slate-300" aria-hidden="true">·</span>
+                          <button
+                            type="button"
+                            onClick={() => onEditProposal(proposal.id)}
+                            className="font-medium text-teal-700 hover:underline whitespace-nowrap"
+                          >
+                            Kelola berkas
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="mt-2 grid grid-cols-2 gap-x-5">
+                    {checklistSummary.autoItems.map((item) => (
+                      <div
+                        key={item.key}
+                        className="flex min-h-[32px] items-center justify-between gap-2 border-b border-slate-100 py-1"
+                      >
+                        <span
+                          className={`truncate text-xs ${
+                            item.done
+                              ? 'font-medium text-slate-900'
+                              : 'text-slate-500'
+                          }`}
+                        >
+                          {item.shortLabel}
+                        </span>
+                        <span
+                          className={`shrink-0 text-[11px] whitespace-nowrap ${
+                            item.done
+                              ? 'font-semibold text-teal-700'
+                              : 'text-slate-400'
+                          }`}
+                        >
+                          {item.done ? 'Ada' : 'Belum'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
-          {/* Status Pelaksanaan Proposal: Terlaksana / Pending / Batal */}
-          <div className="mt-3.5 border-t border-slate-100 pt-3">
+          {/* Status Pelaksanaan Proposal: Segmented Control Tenang */}
+          <div className="mt-4 border-t border-slate-100 pt-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+              <span className="text-xs font-semibold text-slate-700">
                 Status Pelaksanaan
               </span>
               {isExecutionTerlaksana && (
-                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700">
-                  <Lock className="h-3 w-3 shrink-0" />
-                  <span>Kuota item dilindungi</span>
+                <span className="text-[11px] font-medium text-teal-700">
+                  Kuota item dilindungi
                 </span>
               )}
             </div>
-            <div className="mt-2 grid grid-cols-3 gap-2">
+            <div className="mt-2 grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1">
               {(
                 [
                   {
                     value: 'terlaksana',
                     label: 'Terlaksana',
-                    icon: CheckCircle2,
-                    activeClass: 'border-emerald-600 bg-emerald-600 text-white shadow-xs',
-                    idleClass:
-                      'border-slate-200 bg-white text-slate-700 hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-800',
+                    activeClass: 'bg-white text-emerald-700 shadow-xs ring-1 ring-slate-200/80',
                   },
                   {
                     value: 'pending',
                     label: 'Pending',
-                    icon: Clock,
-                    activeClass: 'border-amber-500 bg-amber-500 text-white shadow-xs',
-                    idleClass:
-                      'border-slate-200 bg-white text-slate-700 hover:border-amber-300 hover:bg-amber-50 hover:text-amber-800',
+                    activeClass: 'bg-white text-amber-700 shadow-xs ring-1 ring-slate-200/80',
                   },
                   {
                     value: 'batal',
                     label: 'Batal',
-                    icon: XCircle,
-                    activeClass: 'border-rose-600 bg-rose-600 text-white shadow-xs',
-                    idleClass:
-                      'border-slate-200 bg-white text-slate-700 hover:border-rose-300 hover:bg-rose-50 hover:text-rose-800',
+                    activeClass: 'bg-white text-rose-700 shadow-xs ring-1 ring-slate-200/80',
                   },
                 ] as const
               ).map((opt) => {
-                const IconComp = opt.icon;
                 const isActive = effectiveExecution.status === opt.value;
                 const isDisabled = !canUpdate || isOffline || !onSaveProposalReportMeta;
                 return (
@@ -2414,12 +2564,13 @@ export function ProposalDetailView({
                         executionStatus: opt.value as ProposalExecutionStatus,
                       });
                     }}
-                    className={`inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl border px-2.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-                      isActive ? opt.activeClass : opt.idleClass
+                    className={`inline-flex min-h-[36px] items-center justify-center rounded-lg px-2 text-xs font-semibold transition-all whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50 ${
+                      isActive
+                        ? opt.activeClass
+                        : 'text-slate-500 hover:text-slate-800'
                     }`}
                   >
-                    <IconComp className="h-3.5 w-3.5 shrink-0" />
-                    <span>{opt.label}</span>
+                    {opt.label}
                   </button>
                 );
               })}

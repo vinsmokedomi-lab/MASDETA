@@ -15,6 +15,7 @@ import {
   replaceMediaInDrive,
   uploadMediaToDrive,
 } from '../services/driveManager';
+import { normalizeProposalChecklist } from './proposalChecklist';
 import {
   InternalUser,
   ItemBantuan,
@@ -1143,16 +1144,7 @@ export function loadProposals(fallback: ProposalRecord[]): ProposalRecord[] {
         return {
           ...prop,
           tipe: prop.tipe === 'Perubahan' ? 'Perubahan' : 'Murni',
-          checklist: {
-            docx: Boolean(docs.proposalOpd || docs.proposalLurahCamat),
-            dinas: Boolean(prop.checklist?.dinas),
-            dinasAt: prop.checklist?.dinasAt,
-            rab: Boolean(docs.rab),
-            rt: Boolean(docs.capRt),
-            rw: Boolean(docs.capRw),
-            lurah: Boolean(docs.capLurah),
-            camat: Boolean(docs.capCamat),
-          },
+          checklist: normalizeProposalChecklist(prop.checklist, docs),
         };
       });
   } catch {
