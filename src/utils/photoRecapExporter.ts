@@ -15,14 +15,15 @@ import {
   WilayahKabKota,
 } from '../types/kpm';
 import {
+  buildMergedProposalSlots,
   formatUploadDateTime,
   getAbsenSeq,
   getItemHierarchyRank,
-  getKpmSlotNumberInProposal,
   hasRenderableMedia,
   resolveKpmDomicile,
   resolvePackageForKpm,
   resolveProposalKecamatanCategory,
+  resolveProposalSlotStateForGroup,
   sortKecamatanCategoryNames,
   sortProposalsWithinKecamatan,
 } from './imageProcessor';
@@ -310,6 +311,7 @@ export function buildPhotoRecapDataset({
   wilayahList = INITIAL_WILAYAH_LIST,
   proposalSlotMap = {},
   statusFilter = 'missing',
+  formatTimestamps = false,
 }: {
   records: KpmRecord[];
   allRecords?: KpmRecord[];
@@ -318,6 +320,7 @@ export function buildPhotoRecapDataset({
   wilayahList?: WilayahKabKota[];
   proposalSlotMap?: ProposalSlotMap;
   statusFilter?: PhotoRecapStatusFilter;
+  formatTimestamps?: boolean;
 }): BuiltPhotoRecapDataset {
   const sourcePool = allRecords && allRecords.length > 0 ? allRecords : records;
 
@@ -334,36 +337,143 @@ export function buildPhotoRecapDataset({
     }
   }
 
+  const resolveMatchedProposal = (rec: KpmRecord): ProposalRecord | undefined => {
+    const rawPropName = (rec.proposal || '').trim();
+    const yr = (rec.tahun || '').trim();
+    return (
+      (rec.proposalId ? byId.get(rec.proposalId) : undefined) ??
+      (rawPropName && yr ? byNameYear.get(`${rawPropName}__${yr}`) : undefined) ??
+      (rawPropName ? byName.get(rawPropName) : undefined)
+    );
+  };
+
+  const getGroupBucketKey = (rec: KpmRecord, matchedProp?: ProposalRecord): string => {
+    const tahun = matchedProp?.tahun || (rec.tahun || '').trim() || '-';
+    const propKey = matchedProp?.id || (rec.proposal || '').trim().toLowerCase() || 'tanpa';
+    return `${tahun}__${propKey}`;
+  };
+
+  // Pre-compute exact slot numbers in O(N) single pass — at most 1 buildMergedProposalSlots per proposal
+  const neededGroups = new Map<
+    string,
+    { proposalId?: string; proposalName: string; tahun: string }
+  >();
+  for (const rec of records) {
+    const matchedProp = resolveMatchedProposal(rec);
+    const key = getGroupBucketKey(rec, matchedProp);
+    if (!neededGroups.has(key)) {
+      neededGroups.set(key, {
+        proposalId: matchedProp?.id || rec.proposalId || undefined,
+        proposalName: matchedProp?.namaProposal || (rec.proposal || '').trim() || 'Tanpa Proposal',
+        tahun: matchedProp?.tahun || (rec.tahun || '').trim() || '-',
+      });
+    }
+  }
+
+  const slotByRecordId = new Map<string, number>();
+  const hasAnySlotOverrides = proposalSlotMap && Object.keys(proposalSlotMap).length > 0;
+  if (hasAnySlotOverrides && neededGroups.size > 0) {
+    const poolBuckets = new Map<string, KpmRecord[]>();
+    for (const rec of sourcePool) {
+      if (rec.validasi !== 'accepted' || !rec.proposal?.trim()) continue;
+      const matchedProp = resolveMatchedProposal(rec);
+      const key = getGroupBucketKey(rec, matchedProp);
+      if (!neededGroups.has(key)) continue;
+      const arr = poolBuckets.get(key);
+      if (arr) arr.push(rec);
+      else poolBuckets.set(key, [rec]);
+    }
+
+    for (const [key, meta] of neededGroups.entries()) {
+      const { state: slotState } = resolveProposalSlotStateForGroup(
+        proposalSlotMap,
+        meta.proposalId,
+        meta.proposalName,
+        meta.tahun,
+        proposals
+      );
+      if (
+        !slotState ||
+        ((slotState.pinnedOrder?.length ?? 0) === 0 && (slotState.emptySlots?.length ?? 0) === 0)
+      ) {
+        continue;
+      }
+      const groupRecords = poolBuckets.get(key);
+      if (!groupRecords || groupRecords.length === 0) continue;
+      const merged = buildMergedProposalSlots({
+        groupRecords,
+        slotState,
+        proposals,
+        catalog: items,
+        wilayahList,
+      });
+      for (const m of merged) {
+        if (m.kind === 'kpm') {
+          slotByRecordId.set(m.record.id, m.slotNumber);
+        }
+      }
+    }
+  }
+
+  // O(1) caches so helpers are invoked per-proposal / per-item instead of per-KPM
+  const kecCatCache = new Map<string, string>();
+  const pkgCache = new Map<string, { code: string; name: string }>();
+  const rankCache = new Map<string, number>();
+
+  const getCachedKecCategory = (proposalName: string, tahun: string): string => {
+    const cacheKey = `${tahun}__${proposalName}`;
+    let cat = kecCatCache.get(cacheKey);
+    if (cat === undefined) {
+      cat = resolveProposalKecamatanCategory(proposalName, proposals, tahun, wilayahList);
+      kecCatCache.set(cacheKey, cat);
+    }
+    return cat;
+  };
+
+  const getCachedPackage = (tahun: string, itemCode: string) => {
+    const cacheKey = `${tahun}__${itemCode}`;
+    let pkg = pkgCache.get(cacheKey);
+    if (!pkg) {
+      const resolved = resolvePackageForKpm(items, tahun, itemCode);
+      pkg = { code: resolved.code, name: resolved.name };
+      pkgCache.set(cacheKey, pkg);
+    }
+    return pkg;
+  };
+
+  const getCachedRank = (itemCode: string, tahun: string): number => {
+    const cacheKey = `${tahun}__${itemCode}`;
+    let rank = rankCache.get(cacheKey);
+    if (rank === undefined) {
+      rank = getItemHierarchyRank(itemCode, tahun, items);
+      rankCache.set(cacheKey, rank);
+    }
+    return rank;
+  };
+
   const allRows: PhotoRecapKpmRow[] = records.map((rec) => {
     const rawPropName = (rec.proposal || '').trim();
     const yr = (rec.tahun || '').trim();
-    const matchedProp =
-      (rec.proposalId ? byId.get(rec.proposalId) : undefined) ??
-      (rawPropName && yr ? byNameYear.get(`${rawPropName}__${yr}`) : undefined) ??
-      (rawPropName ? byName.get(rawPropName) : undefined);
+    const matchedProp = resolveMatchedProposal(rec);
 
     const proposalName = matchedProp?.namaProposal || rawPropName || 'Tanpa Proposal';
     const proposalTipe = matchedProp?.tipe || 'Murni';
     const tahun = matchedProp?.tahun || yr || '-';
-    const dom = resolveKpmDomicile(rec, proposals, wilayahList);
-    const kecamatanCategory = resolveProposalKecamatanCategory(
-      proposalName,
-      proposals,
-      tahun,
-      wilayahList
-    );
+    const kecamatanCategory = getCachedKecCategory(proposalName, tahun);
 
-    const slotNo = getKpmSlotNumberInProposal(
-      rec,
-      sourcePool,
-      proposals,
-      items,
-      wilayahList,
-      proposalSlotMap
-    );
+    let kecamatan = (rec.kecamatan || matchedProp?.kecamatan || '').trim();
+    let kelurahan = (rec.kelurahan || matchedProp?.kelurahan || '').trim();
+    if (!kecamatan || !kelurahan) {
+      const dom = resolveKpmDomicile(rec, proposals, wilayahList);
+      if (!kecamatan) kecamatan = dom.kecamatan || '-';
+      if (!kelurahan) kelurahan = dom.kelurahan || '-';
+    }
+
+    const slotNo = slotByRecordId.get(rec.id) ?? null;
     const seq = getAbsenSeq(rec.registerCode);
     const resolvedNo = slotNo ?? (seq < 999999 ? seq : null);
-    const pkg = resolvePackageForKpm(items, rec.tahun, rec.item);
+    const itemCode = (rec.item || '-').trim() || '-';
+    const pkg = getCachedPackage(rec.tahun, itemCode);
     const penerimaDoc = rec.documents?.penerima;
     const hasPhoto = hasRenderableMedia(penerimaDoc);
 
@@ -374,14 +484,17 @@ export function buildPhotoRecapDataset({
       proposalTipe,
       tahun,
       kecamatanCategory,
-      kecamatan: dom.kecamatan || rec.kecamatan || '-',
-      kelurahan: dom.kelurahan || rec.kelurahan || '-',
+      kecamatan: kecamatan || '-',
+      kelurahan: kelurahan || '-',
       slotNo: resolvedNo,
       noDisplay: resolvedNo !== null ? String(resolvedNo).padStart(2, '0') : '-',
-      itemCode: (rec.item || '-').trim() || '-',
-      itemName: pkg.name && pkg.name !== pkg.code ? pkg.name : (rec.item || '-').trim() || '-',
+      itemCode,
+      itemName: pkg.name && pkg.name !== pkg.code ? pkg.name : itemCode,
       hasPhoto,
-      photoUploadedAt: hasPhoto && penerimaDoc?.uploadedAt ? formatUploadDateTime(penerimaDoc.uploadedAt) : '-',
+      photoUploadedAt:
+        formatTimestamps && hasPhoto && penerimaDoc?.uploadedAt
+          ? formatUploadDateTime(penerimaDoc.uploadedAt)
+          : '-',
     };
   });
 
@@ -403,8 +516,7 @@ export function buildPhotoRecapDataset({
       if (a.slotNo !== null && b.slotNo === null) return -1;
       if (a.slotNo === null && b.slotNo !== null) return 1;
       const rankCmp =
-        getItemHierarchyRank(a.itemCode, a.tahun, items) -
-        getItemHierarchyRank(b.itemCode, b.tahun, items);
+        getCachedRank(a.itemCode, a.tahun) - getCachedRank(b.itemCode, b.tahun);
       if (rankCmp !== 0) return rankCmp;
       return (a.record.nama || '').localeCompare(b.record.nama || '', 'id');
     });
@@ -1082,6 +1194,7 @@ export async function exportPhotoRecapToXlsx({
     wilayahList,
     proposalSlotMap,
     statusFilter,
+    formatTimestamps: true,
   });
 
   if (dataset.filteredRows.length === 0) {

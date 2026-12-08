@@ -996,6 +996,7 @@ export function MenuDownloadView({
   );
 
   const dinsosFixedLabelCount = useMemo(() => {
+    if (activeHubMode !== 'dinsos') return 0;
     const groups = new Map<
       string,
       { proposalObj?: ProposalRecord; namaProposal: string; tahun: string; recs: KpmRecord[] }
@@ -1075,6 +1076,7 @@ export function MenuDownloadView({
     }
     return total;
   }, [
+    activeHubMode,
     eligibleKuponRecords,
     dinsosTargetProposals,
     dinsosIncludeEmptySlots,
@@ -1137,7 +1139,7 @@ export function MenuDownloadView({
   ]);
 
   const scheduledKuponCount = useMemo(() => {
-    if (schedules.length === 0) return 0;
+    if (activeHubMode !== 'kupon' || schedules.length === 0) return 0;
     return eligibleKuponRecords.filter((rec) =>
       Boolean(
         resolveCouponScheduleForRecord(
@@ -1149,7 +1151,7 @@ export function MenuDownloadView({
         ).matchedSchedule
       )
     ).length;
-  }, [eligibleKuponRecords, schedules, proposals, couponDraft, couponBookOptionsArg]);
+  }, [activeHubMode, eligibleKuponRecords, schedules, proposals, couponDraft, couponBookOptionsArg]);
 
   const bastScheduleBook = useMemo(
     () => resolveBastScheduleBook(effectiveScheduleBooks),
@@ -1179,6 +1181,9 @@ export function MenuDownloadView({
   );
 
   const bastScheduleCoverage = useMemo(() => {
+    if (activeHubMode !== 'bast' && activeHubMode !== 'sptjm') {
+      return { totalProposals: 0, syncedCount: 0, missingNames: [] as string[] };
+    }
     const seen = new Map<string, { name: string; tahun: string }>();
     for (const rec of eligibleBastRecords) {
       const matchedProp =
@@ -1215,6 +1220,7 @@ export function MenuDownloadView({
       missingNames,
     };
   }, [
+    activeHubMode,
     eligibleBastRecords,
     proposalLookup,
     schedules,
@@ -1281,6 +1287,7 @@ export function MenuDownloadView({
   };
 
   const matchedActiveColumnRecords = useMemo(() => {
+    if (activeHubMode !== 'kpm') return [];
     const keys = activeColumns.map((c) => c.key);
     return filteredRecords.filter((rec) =>
       doesKpmRecordMatchCheckedColumns(
@@ -1291,15 +1298,15 @@ export function MenuDownloadView({
         selectedProposal === 'all'
       )
     );
-  }, [filteredRecords, activeColumns, proposals, wilayahList, selectedProposal]);
+  }, [activeHubMode, filteredRecords, activeColumns, proposals, wilayahList, selectedProposal]);
 
   const checklistSourceRecords = useMemo(
-    () => (onlyCompleteCheckedColumns ? matchedActiveColumnRecords : filteredRecords),
-    [onlyCompleteCheckedColumns, matchedActiveColumnRecords, filteredRecords]
+    () => (activeHubMode !== 'kpm' ? [] : onlyCompleteCheckedColumns ? matchedActiveColumnRecords : filteredRecords),
+    [activeHubMode, onlyCompleteCheckedColumns, matchedActiveColumnRecords, filteredRecords]
   );
 
   const pengelolaChecklistItems = useMemo(() => {
-    if (!isPengelolaColumnChecked) return [];
+    if (activeHubMode !== 'kpm' || !isPengelolaColumnChecked) return [];
     const map = new Map<string, { key: string; label: string; count: number; totalPayment: number }>();
     for (const rec of checklistSourceRecords) {
       const raw = (rec.pengelola || '').trim();
@@ -1319,10 +1326,10 @@ export function MenuDownloadView({
       if (b.key === '__EMPTY__') return -1;
       return a.label.localeCompare(b.label, 'id');
     });
-  }, [isPengelolaColumnChecked, checklistSourceRecords]);
+  }, [activeHubMode, isPengelolaColumnChecked, checklistSourceRecords]);
 
   const kelurahanChecklistItems = useMemo(() => {
-    if (!isKelurahanColumnChecked) return [];
+    if (activeHubMode !== 'kpm' || !isKelurahanColumnChecked) return [];
     const map = new Map<string, { key: string; label: string; count: number; totalPayment: number }>();
     for (const rec of checklistSourceRecords) {
       const dom = resolveKpmDomicile(rec, proposals, wilayahList);
@@ -1343,7 +1350,7 @@ export function MenuDownloadView({
       if (b.key === '__EMPTY__') return -1;
       return a.label.localeCompare(b.label, 'id');
     });
-  }, [isKelurahanColumnChecked, checklistSourceRecords, proposals, wilayahList]);
+  }, [activeHubMode, isKelurahanColumnChecked, checklistSourceRecords, proposals, wilayahList]);
 
   const validPengelolaKeySet = useMemo(
     () => new Set(pengelolaChecklistItems.map((item) => item.key)),
@@ -1451,6 +1458,7 @@ export function MenuDownloadView({
   ]);
 
   const pdfPrintRecords = useMemo(() => {
+    if (activeHubMode !== 'kpm') return [];
     if (onlyCompleteCheckedColumns) {
       return matchedAfterChecklistRecords;
     }
@@ -1472,6 +1480,7 @@ export function MenuDownloadView({
       return true;
     });
   }, [
+    activeHubMode,
     onlyCompleteCheckedColumns,
     matchedAfterChecklistRecords,
     filteredRecords,
@@ -1495,6 +1504,7 @@ export function MenuDownloadView({
   );
 
   const subItemCodeOptions = useMemo(() => {
+    if (activeHubMode !== 'subitem') return [];
     const map = new Map<string, { code: string; name: string; count: number; rank: number }>();
     for (const rec of filteredRecords) {
       const code = (rec.item || '').trim().toUpperCase();
@@ -1518,7 +1528,7 @@ export function MenuDownloadView({
       if (a.rank !== b.rank) return a.rank - b.rank;
       return a.code.localeCompare(b.code, 'id');
     });
-  }, [filteredRecords, items]);
+  }, [activeHubMode, filteredRecords, items]);
 
   const effectiveSubItemCode = useMemo(() => {
     if (subItemSelectedCode === 'all') return 'all';
@@ -1527,11 +1537,12 @@ export function MenuDownloadView({
   }, [subItemSelectedCode, subItemCodeOptions]);
 
   const subItemItemScopedRecords = useMemo(() => {
+    if (activeHubMode !== 'subitem') return [];
     if (effectiveSubItemCode === 'all') return filteredRecords;
     return filteredRecords.filter(
       (rec) => (rec.item || '').trim().toUpperCase() === effectiveSubItemCode
     );
-  }, [filteredRecords, effectiveSubItemCode]);
+  }, [activeHubMode, filteredRecords, effectiveSubItemCode]);
 
   const subItemClassified = useMemo(() => {
     let completeCount = 0;

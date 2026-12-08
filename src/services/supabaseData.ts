@@ -61,7 +61,7 @@ export interface SupabaseOperationalSnapshot {
 }
 
 const SUPABASE_PAGE_SIZE = 1000;
-const MASTER_CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes sessionStorage cache for master/reference data
+const MASTER_CACHE_TTL_MS = 60 * 60 * 1000; // 60 minutes sessionStorage cache for master/reference data (invalidated on edits)
 const MASTER_CACHE_PREFIX = 'masdeta_master_cache_v1_';
 const SCHEMA_CAP_CACHE_KEY = 'masdeta_schema_caps_v1';
 
@@ -1359,6 +1359,22 @@ export async function fetchOperationalDataFromSupabase(
     deliveriesByKpm.set(kpmId, bag);
   }
 
+  const proposalByIdMap = new Map<string, ProposalRecord>();
+  const proposalByNameYearMap = new Map<string, ProposalRecord>();
+  const proposalByNameMap = new Map<string, ProposalRecord>();
+  for (const p of proposals) {
+    if (p.id) proposalByIdMap.set(p.id, p);
+    const pName = (p.namaProposal || '').trim();
+    if (pName) {
+      if (p.tahun && !proposalByNameYearMap.has(`${pName}__${p.tahun}`)) {
+        proposalByNameYearMap.set(`${pName}__${p.tahun}`, p);
+      }
+      if (!proposalByNameMap.has(pName)) {
+        proposalByNameMap.set(pName, p);
+      }
+    }
+  }
+
   const records: KpmRecord[] = (kpmRes.data || []).map((r) => {
     const kpmId = String(r.id);
     const bag = docsByKpm.get(kpmId) || { rumah: [], lainnya: [] };
@@ -1411,9 +1427,9 @@ export async function fetchOperationalDataFromSupabase(
     const effectiveValidasi: KpmRecord['validasi'] =
       rawValidasi === 'accepted' && isDetached ? 'pending' : rawValidasi;
     const matchedProp = !isDetached
-      ? (rawPropId ? proposals.find((p) => p.id === rawPropId) : undefined) ??
-        proposals.find((p) => p.namaProposal === rawPropName && p.tahun === String(r.tahun || '')) ??
-        proposals.find((p) => p.namaProposal === rawPropName)
+      ? (rawPropId ? proposalByIdMap.get(rawPropId) : undefined) ??
+        (rawPropName ? proposalByNameYearMap.get(`${rawPropName}__${String(r.tahun || '')}`) : undefined) ??
+        (rawPropName ? proposalByNameMap.get(rawPropName) : undefined)
       : undefined;
 
     return {
@@ -1836,6 +1852,22 @@ export async function fetchScopedOperationalDataFromSupabase(
       deliveriesByKpm.set(kpmId, bag);
     }
 
+    const effPropById = new Map<string, ProposalRecord>();
+    const effPropByNameYear = new Map<string, ProposalRecord>();
+    const effPropByName = new Map<string, ProposalRecord>();
+    for (const p of effectiveProposals) {
+      if (p.id) effPropById.set(p.id, p);
+      const pName = (p.namaProposal || '').trim();
+      if (pName) {
+        if (p.tahun && !effPropByNameYear.has(`${pName}__${p.tahun}`)) {
+          effPropByNameYear.set(`${pName}__${p.tahun}`, p);
+        }
+        if (!effPropByName.has(pName)) {
+          effPropByName.set(pName, p);
+        }
+      }
+    }
+
     result.records = kpmData.map((r) => {
       const kpmId = String(r.id);
       const bag = docsByKpm.get(kpmId) || { rumah: [], lainnya: [] };
@@ -1888,9 +1920,9 @@ export async function fetchScopedOperationalDataFromSupabase(
       const effectiveValidasi: KpmRecord['validasi'] =
         rawValidasi === 'accepted' && isDetached ? 'pending' : rawValidasi;
       const matchedProp = !isDetached
-        ? (rawPropId ? effectiveProposals.find((p) => p.id === rawPropId) : undefined) ??
-          effectiveProposals.find((p) => p.namaProposal === rawPropName && p.tahun === String(r.tahun || '')) ??
-          effectiveProposals.find((p) => p.namaProposal === rawPropName)
+        ? (rawPropId ? effPropById.get(rawPropId) : undefined) ??
+          (rawPropName ? effPropByNameYear.get(`${rawPropName}__${String(r.tahun || '')}`) : undefined) ??
+          (rawPropName ? effPropByName.get(rawPropName) : undefined)
         : undefined;
 
       return {
@@ -2661,6 +2693,25 @@ export async function upsertProposalInSupabase(proposal: ProposalRecord): Promis
   }
 
   return resolvedId;
+}
+
+/**
+ * Hemat Egress: update hanya kolom JSONB checklist + updated_at (1 request PATCH kecil, tanpa SELECT/upsert proposal_documents).
+ */
+export async function updateProposalChecklistInSupabase(
+  proposalId: string,
+  checklist: ProposalChecklist,
+  documents?: ProposalDocuments,
+  updatedAt?: string
+): Promise<void> {
+  const { error } = await supabase
+    .from('proposals')
+    .update({
+      checklist: normalizeProposalChecklist(checklist, documents),
+      updated_at: updatedAt || new Date().toISOString(),
+    })
+    .eq('id', proposalId);
+  if (error) throw error;
 }
 
 export async function upsertProposalsBatchInSupabase(params: {

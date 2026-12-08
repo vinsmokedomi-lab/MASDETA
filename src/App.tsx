@@ -70,6 +70,7 @@ import {
   updateKpmBerkasDikembalikanInSupabase,
   updateKpmDocumentsInSupabase,
   updateKpmStatusesBatchInSupabase,
+  updateProposalChecklistInSupabase,
   upsertCatalogItemsInSupabase,
   upsertKpmRecordsBatchInSupabase,
   upsertKpmSubItemDeliveriesInSupabase,
@@ -6733,10 +6734,25 @@ export default function App() {
     const nextProposals = proposals.map((p) => (p.id === proposalId ? updatedProposal : p));
     setProposals(nextProposals);
 
+    const prevDocs = target.documents || {};
+    const nextDocs = documents || {};
+    const docsChanged =
+      prevDocs !== nextDocs &&
+      JSON.stringify(prevDocs) !== JSON.stringify(nextDocs);
+
     if (supabaseReadyRef.current) {
       try {
         lastLocalSyncAtRef.current = Date.now();
-        await upsertProposalInSupabase(updatedProposal);
+        if (!docsChanged) {
+          await updateProposalChecklistInSupabase(
+            updatedProposal.id,
+            updatedProposal.checklist,
+            updatedProposal.documents,
+            updatedProposal.updatedAt
+          );
+        } else {
+          await upsertProposalInSupabase(updatedProposal);
+        }
         return;
       } catch {
         // Fallback ke full sync
