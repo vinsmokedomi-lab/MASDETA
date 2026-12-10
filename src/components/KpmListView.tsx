@@ -988,7 +988,7 @@ export function KpmListView({
             </button>
           )}
           <h1 className="truncate text-base font-bold text-slate-900">
-            Keluarga Penerima Manfaat
+            Daftar KPM
           </h1>
         </div>
         <div className="flex shrink-0 items-center gap-2">
@@ -1089,12 +1089,12 @@ export function KpmListView({
 
       <div className={`space-y-4 px-4 pt-4 ${!isNativeApp ? 'md:mx-auto md:max-w-[1440px] md:px-6 md:pt-5' : ''}`}>
         {proposalFilter !== 'all' && onChangeProposalFilter && (
-          <div className="space-y-1.5 rounded-2xl border border-teal-200 bg-teal-50 px-3.5 py-2.5 text-xs text-teal-900">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="min-w-0 flex items-center gap-2">
+          <div className="space-y-2 rounded-2xl border border-teal-200 bg-teal-50 px-3.5 py-2.5 text-xs text-teal-900">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex min-w-0 items-center gap-2">
                 <span className="truncate font-semibold">Proposal: {proposalFilter}</span>
                 {emptySlotCountInProposal > 0 && (
-                  <span className="shrink-0 rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                  <span className="shrink-0 whitespace-nowrap rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
                     {emptySlotCountInProposal} Baris Kosong
                   </span>
                 )}
@@ -1110,16 +1110,16 @@ export function KpmListView({
                         onOpenProposalDetail(activeProposalRecord.id);
                       }
                     }}
-                    className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-teal-300 bg-white px-2.5 text-[11px] font-semibold text-teal-800 transition-colors hover:bg-teal-100"
+                    className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-teal-300 bg-white px-2.5 text-[11px] font-semibold text-teal-800 transition-colors hover:bg-teal-100"
                   >
                     <ArrowLeft className="h-3 w-3" />
-                    <span>{openedFromProposalDetail ? 'Kembali ke Proposal' : 'Buka Detail Proposal'}</span>
+                    <span>{openedFromProposalDetail ? 'Kembali ke Proposal' : 'Detail Proposal'}</span>
                   </button>
                 )}
                 <button
                   type="button"
                   onClick={() => onChangeProposalFilter('all')}
-                  className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg bg-white px-2 text-[11px] font-semibold text-teal-800 hover:bg-teal-100"
+                  className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-white px-2.5 text-[11px] font-semibold text-teal-800 hover:bg-teal-100"
                 >
                   <X className="h-3 w-3" />
                   <span>Reset</span>
@@ -2271,10 +2271,10 @@ export function KpmListView({
                           }
                           onSelectRecord(rec);
                         }}
-                        className={`flex min-w-0 flex-1 items-center gap-2.5 ${
-                          canDragReorder && !locked && !bulkMode ? 'pl-1.5' : 'pl-3.5'
+                        className={`flex min-w-0 flex-1 items-center gap-2 ${
+                          canDragReorder && !locked && !bulkMode ? 'pl-1.5' : 'pl-3'
                         } py-2.5 text-left ${
-                          showMobileAttendanceToggle ? 'pr-2' : 'pr-3.5'
+                          showMobileAttendanceToggle ? 'pr-1.5' : 'pr-3'
                         }`}
                       >
                         {bulkMode ? (
@@ -2295,8 +2295,8 @@ export function KpmListView({
                           </div>
                         ) : null}
 
-                      {/* Foto Thumbnail Fixed Frame (48x48) */}
-                      <div className="relative flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-slate-100 text-slate-500">
+                      {/* Foto Thumbnail Fixed Frame (44x44 mobile) */}
+                      <div className="relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-slate-100 text-slate-500">
                         {thumb ? (
                           <DriveImage
                             doc={thumb}
@@ -2304,23 +2304,23 @@ export function KpmListView({
                             className="absolute inset-0 h-full w-full object-cover"
                           />
                         ) : (
-                          <User className="h-5 w-5" />
+                          <User className="h-4.5 w-4.5" />
                         )}
                       </div>
 
                       {/* Konten Utama */}
                       <div className="min-w-0 flex-1 flex flex-col justify-center">
                         {/* Baris 1: Nama + Item & Angka Desil */}
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex min-w-0 items-center gap-1">
-                            <span className="truncate text-[13px] font-medium leading-tight text-slate-900">
+                        <div className="flex items-center justify-between gap-1.5">
+                          <div className="flex min-w-0 flex-1 items-center gap-1">
+                            <span className="truncate text-[13px] font-semibold leading-tight text-slate-900">
                               {rec.nama}
                             </span>
                             {locked && <Lock className="h-3 w-3 shrink-0 text-rose-600" />}
                           </div>
 
                           <span
-                            className={`shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-bold leading-none tabular-nums ${
+                            className={`max-w-[46%] shrink-0 truncate rounded-md px-1.5 py-0.5 text-[10px] font-bold leading-none tabular-nums ${
                               rec.item?.trim()
                                 ? 'bg-slate-100 text-slate-700'
                                 : 'bg-amber-50 text-amber-800'

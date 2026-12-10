@@ -1084,6 +1084,165 @@ jobs:
           }
           EOF
 
+          cat << 'EOF' > "$JAVA_DIR/MasdetaGalleryPlugin.java"
+          package com.masdeta.app;
+
+          import android.content.ContentResolver;
+          import android.content.ContentValues;
+          import android.content.Context;
+          import android.media.MediaScannerConnection;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Environment;
+          import android.provider.MediaStore;
+          import android.util.Base64;
+          import com.getcapacitor.JSObject;
+          import com.getcapacitor.Plugin;
+          import com.getcapacitor.PluginCall;
+          import com.getcapacitor.PluginMethod;
+          import com.getcapacitor.annotation.CapacitorPlugin;
+          import java.io.File;
+          import java.io.FileOutputStream;
+          import java.io.OutputStream;
+          import java.util.concurrent.ExecutorService;
+          import java.util.concurrent.Executors;
+
+          @CapacitorPlugin(name = "MasdetaGallery")
+          public class MasdetaGalleryPlugin extends Plugin {
+            private static final ExecutorService IO_EXECUTOR = Executors.newSingleThreadExecutor();
+
+            @PluginMethod
+            public void savePhoto(PluginCall call) {
+              String rawBase64 = call.getString("base64", "");
+              String rawFileName = call.getString("fileName", "");
+              String rawMimeType = call.getString("mimeType", "image/jpeg");
+              String rawAlbum = call.getString("album", "MASDETA");
+
+              if (rawBase64 == null || rawBase64.trim().isEmpty()) {
+                call.reject("Data foto kosong");
+                return;
+              }
+
+              final String cleanBase64 = rawBase64.contains(",")
+                ? rawBase64.substring(rawBase64.indexOf(",") + 1).trim()
+                : rawBase64.trim();
+
+              final String safeMime = (rawMimeType != null && !rawMimeType.trim().isEmpty())
+                ? rawMimeType.trim()
+                : "image/jpeg";
+
+              final String ext = safeMime.contains("png")
+                ? ".png"
+                : safeMime.contains("webp")
+                  ? ".webp"
+                  : ".jpg";
+
+              String baseName = rawFileName != null ? rawFileName.trim() : "";
+              baseName = baseName.replaceAll("[^a-zA-Z0-9._-]+", "_");
+              if (baseName.isEmpty()) {
+                baseName = "MASDETA_" + System.currentTimeMillis() + ext;
+              } else if (!baseName.toLowerCase().endsWith(".jpg")
+                && !baseName.toLowerCase().endsWith(".jpeg")
+                && !baseName.toLowerCase().endsWith(".png")
+                && !baseName.toLowerCase().endsWith(".webp")) {
+                baseName = baseName + ext;
+              }
+              final String safeFileName = baseName;
+
+              String albumClean = rawAlbum != null ? rawAlbum.replaceAll("[^a-zA-Z0-9 _-]+", "").trim() : "";
+              if (albumClean.isEmpty()) albumClean = "MASDETA";
+              final String safeAlbum = albumClean;
+
+              final Context ctx = getContext().getApplicationContext();
+
+              IO_EXECUTOR.execute(() -> {
+                try {
+                  byte[] bytes = Base64.decode(cleanBase64, Base64.DEFAULT);
+                  if (bytes == null || bytes.length == 0) {
+                    call.reject("Gagal mendekode data foto");
+                    return;
+                  }
+
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ContentResolver resolver = ctx.getContentResolver();
+                    long nowMs = System.currentTimeMillis();
+                    long nowSec = nowMs / 1000L;
+
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.Images.Media.DISPLAY_NAME, safeFileName);
+                    values.put(MediaStore.Images.Media.MIME_TYPE, safeMime);
+                    values.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/" + safeAlbum);
+                    values.put(MediaStore.Images.Media.DATE_ADDED, nowSec);
+                    values.put(MediaStore.Images.Media.DATE_MODIFIED, nowSec);
+                    values.put(MediaStore.Images.Media.DATE_TAKEN, nowMs);
+                    values.put(MediaStore.Images.Media.IS_PENDING, 1);
+
+                    Uri collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+                    Uri itemUri = resolver.insert(collection, values);
+                    if (itemUri == null) {
+                      call.reject("Gagal membuat entri MediaStore Galeri");
+                      return;
+                    }
+
+                    try {
+                      try (OutputStream os = resolver.openOutputStream(itemUri)) {
+                        if (os == null) {
+                          throw new IllegalStateException("OutputStream MediaStore null");
+                        }
+                        os.write(bytes);
+                        os.flush();
+                      }
+                      ContentValues publishValues = new ContentValues();
+                      publishValues.put(MediaStore.Images.Media.IS_PENDING, 0);
+                      resolver.update(itemUri, publishValues, null, null);
+                    } catch (Exception writeErr) {
+                      try {
+                        resolver.delete(itemUri, null, null);
+                      } catch (Exception ignored) {}
+                      throw writeErr;
+                    }
+
+                    JSObject res = new JSObject();
+                    res.put("saved", true);
+                    res.put("uri", itemUri.toString());
+                    res.put("album", Environment.DIRECTORY_PICTURES + "/" + safeAlbum);
+                    res.put("fileName", safeFileName);
+                    call.resolve(res);
+                  } else {
+                    File picturesDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES);
+                    File albumDir = new File(picturesDir, safeAlbum);
+                    if (!albumDir.exists() && !albumDir.mkdirs()) {
+                      call.reject("Gagal membuat folder Pictures/" + safeAlbum);
+                      return;
+                    }
+                    File outFile = new File(albumDir, safeFileName);
+                    try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                      fos.write(bytes);
+                      fos.flush();
+                    }
+
+                    MediaScannerConnection.scanFile(
+                      ctx,
+                      new String[]{outFile.getAbsolutePath()},
+                      new String[]{safeMime},
+                      null
+                    );
+
+                    JSObject res = new JSObject();
+                    res.put("saved", true);
+                    res.put("uri", Uri.fromFile(outFile).toString());
+                    res.put("album", Environment.DIRECTORY_PICTURES + "/" + safeAlbum);
+                    res.put("fileName", safeFileName);
+                    call.resolve(res);
+                  }
+                } catch (Exception err) {
+                  call.reject("Gagal menyimpan foto ke Galeri HP: " + err.getMessage(), err);
+                }
+              });
+            }
+          }
+          EOF
+
           MAIN_ACT="$JAVA_DIR/MainActivity.java"
           node -e '
             const fs = require("fs");
@@ -1095,7 +1254,7 @@ jobs:
             if (!src.includes("import android.os.Bundle;")) {
               src = src.replace("import com.getcapacitor.BridgeActivity;", "import android.os.Bundle;\nimport com.getcapacitor.BridgeActivity;");
             }
-            if (!src.includes("CekBansosPlugin.class") || !src.includes("MasdetaChatNotifierPlugin.class")) {
+            if (!src.includes("CekBansosPlugin.class") || !src.includes("MasdetaChatNotifierPlugin.class") || !src.includes("MasdetaGalleryPlugin.class")) {
               if (src.includes("onCreate(")) {
                 if (!src.includes("CekBansosPlugin.class")) {
                   src = src.replace(/super\.onCreate\([^)]*\);/, (m) => `registerPlugin(CekBansosPlugin.class);\n    ${m}`);
@@ -1103,10 +1262,13 @@ jobs:
                 if (!src.includes("MasdetaChatNotifierPlugin.class")) {
                   src = src.replace(/super\.onCreate\([^)]*\);/, (m) => `registerPlugin(MasdetaChatNotifierPlugin.class);\n    ${m}`);
                 }
+                if (!src.includes("MasdetaGalleryPlugin.class")) {
+                  src = src.replace(/super\.onCreate\([^)]*\);/, (m) => `registerPlugin(MasdetaGalleryPlugin.class);\n    ${m}`);
+                }
               } else {
                 src = src.replace(
                   /public class MainActivity extends BridgeActivity\s*\{\s*\}/,
-                  `public class MainActivity extends BridgeActivity {\n  @Override\n  public void onCreate(Bundle savedInstanceState) {\n    registerPlugin(CekBansosPlugin.class);\n    registerPlugin(MasdetaChatNotifierPlugin.class);\n    super.onCreate(savedInstanceState);\n  }\n}`
+                  `public class MainActivity extends BridgeActivity {\n  @Override\n  public void onCreate(Bundle savedInstanceState) {\n    registerPlugin(CekBansosPlugin.class);\n    registerPlugin(MasdetaChatNotifierPlugin.class);\n    registerPlugin(MasdetaGalleryPlugin.class);\n    super.onCreate(savedInstanceState);\n  }\n}`
                 );
               }
             }
@@ -1347,6 +1509,12 @@ jobs:
               if (!xml.includes(p)) {
                 xml = xml.replace("<application", `    <uses-permission android:name="${p}" />\n    <application`);
               }
+            }
+            if (!xml.includes("android.permission.WRITE_EXTERNAL_STORAGE")) {
+              xml = xml.replace(
+                "<application",
+                `    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />\n    <application`
+              );
             }
             if (!xml.includes("com.masdeta.app.ChatPollReceiver")) {
               const components = [

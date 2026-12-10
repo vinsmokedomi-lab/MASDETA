@@ -1098,9 +1098,13 @@ export function MenuLaporanView({
           </div>
         )}
 
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start">
+        <div
+          className={`grid grid-cols-1 gap-5 ${
+            !isNativeApp ? 'lg:grid-cols-12 lg:items-start lg:gap-6' : ''
+          }`}
+        >
           {/* KOLOM KIRI: Pengaturan Sumber, Identitas, Album Intermezzo & Susunan */}
-          <div className="space-y-4 lg:col-span-5">
+          <div className={`space-y-4 ${!isNativeApp ? 'lg:col-span-5' : ''}`}>
             {/* 01. Sumber Proposal */}
             <section className="rounded-2xl border border-slate-200 bg-white p-4">
               <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -1111,7 +1115,7 @@ export function MenuLaporanView({
               </div>
 
               <div className="mt-3.5 space-y-3">
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className={`grid grid-cols-1 gap-3 ${!isNativeApp ? 'sm:grid-cols-2' : ''}`}>
                   <div>
                     <label
                       htmlFor="laporan-tahun"
@@ -1145,13 +1149,13 @@ export function MenuLaporanView({
                             key={t}
                             type="button"
                             onClick={() => setFilterTipe(t)}
-                            className={`min-h-[34px] rounded-lg px-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                            className={`flex min-h-[34px] min-w-0 items-center justify-center overflow-hidden rounded-lg px-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap sm:px-2 sm:text-xs ${
                               active
                                 ? 'bg-white text-slate-900 shadow-xs'
                                 : 'text-slate-600 hover:text-slate-900'
                             }`}
                           >
-                            {t === 'all' ? 'Semua' : t}
+                            <span className="truncate">{t === 'all' ? 'Semua' : t}</span>
                           </button>
                         );
                       })}
@@ -1177,13 +1181,13 @@ export function MenuLaporanView({
                           key={opt.id}
                           type="button"
                           onClick={() => setFilterDelivery(opt.id)}
-                          className={`min-h-[34px] rounded-lg px-2 text-xs font-semibold transition-colors whitespace-nowrap tabular-nums ${
+                          className={`flex min-h-[34px] min-w-0 items-center justify-center overflow-hidden rounded-lg px-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap tabular-nums sm:px-2 sm:text-xs ${
                             active
                               ? 'bg-white text-slate-900 shadow-xs'
                               : 'text-slate-600 hover:text-slate-900'
                           }`}
                         >
-                          {opt.label}
+                          <span className="truncate">{opt.label}</span>
                         </button>
                       );
                     })}
@@ -1638,13 +1642,13 @@ export function MenuLaporanView({
                           key={opt.key}
                           type="button"
                           onClick={() => setKpmLabelFormat(opt.key)}
-                          className={`min-h-[34px] rounded-lg px-2 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                          className={`flex min-h-[34px] min-w-0 items-center justify-center overflow-hidden rounded-lg px-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
                             kpmLabelFormat === opt.key
                               ? 'bg-white text-slate-900 shadow-xs'
                               : 'text-slate-600 hover:text-slate-900'
                           }`}
                         >
-                          {opt.label}
+                          <span className="truncate">{opt.label}</span>
                         </button>
                       ))}
                     </div>
@@ -1733,15 +1737,15 @@ export function MenuLaporanView({
                       </button>
                     </div>
                   ) : (
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <div className={`grid grid-cols-1 gap-2 ${!isNativeApp ? 'sm:grid-cols-2' : ''}`}>
                       <button
                         type="button"
                         disabled={!canAdjustPhotos || photoAdjustStats.totalPhotos === 0}
                         onClick={() => void runAutoAdjustBatch('current_page', false)}
-                        className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-teal-200 bg-teal-50 px-3 text-xs font-semibold text-teal-900 transition-colors hover:bg-teal-100 disabled:cursor-not-allowed disabled:opacity-50"
+                        className="inline-flex min-h-[40px] min-w-0 items-center justify-center gap-1.5 overflow-hidden rounded-xl border border-teal-200 bg-teal-50 px-3 text-xs font-semibold text-teal-900 transition-colors hover:bg-teal-100 disabled:cursor-not-allowed disabled:opacity-50"
                       >
-                        <Sparkles className="h-3.5 w-3.5 text-teal-700" />
-                        <span>Auto-Adjust Halaman Ini</span>
+                        <Sparkles className="h-3.5 w-3.5 shrink-0 text-teal-700" />
+                        <span className="truncate">Auto-Adjust Halaman Ini</span>
                       </button>
 
                       <button
@@ -1754,10 +1758,10 @@ export function MenuLaporanView({
                               photoAdjustStats.totalPhotos > 0
                           )
                         }
-                        className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-teal-700 px-3 text-xs font-semibold text-white transition-colors hover:bg-teal-800 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600"
+                        className="inline-flex min-h-[40px] min-w-0 items-center justify-center gap-1.5 overflow-hidden rounded-xl bg-teal-700 px-3 text-xs font-semibold text-white transition-colors hover:bg-teal-800 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600"
                       >
-                        <Sparkles className="h-3.5 w-3.5" />
-                        <span>
+                        <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                        <span className="truncate">
                           {photoAdjustStats.analyzedCount >= photoAdjustStats.totalPhotos &&
                           photoAdjustStats.totalPhotos > 0
                             ? 'Analisis Ulang Semua'
@@ -1796,7 +1800,7 @@ export function MenuLaporanView({
           </div>
 
           {/* KOLOM KANAN: Ringkasan Kesiapan + Live Pratinjau Kertas F4 Portrait + Tombol Cetak */}
-          <div className="space-y-4 lg:sticky lg:top-20 lg:col-span-7">
+          <div className={`space-y-4 ${!isNativeApp ? 'lg:sticky lg:top-20 lg:col-span-7' : ''}`}>
             {!activeProposal ? (
               <div className="rounded-2xl border border-slate-200 bg-white px-6 py-14 text-center">
                 <FileText className="mx-auto h-10 w-10 text-slate-300" />
@@ -1810,23 +1814,27 @@ export function MenuLaporanView({
             ) : (
               <>
                 {/* Ringkasan Kesiapan (4-kolom tabular tanpa pill) */}
-                <section className="rounded-2xl border border-slate-200 bg-white p-4">
-                  <div className="grid grid-cols-2 divide-y divide-slate-100 sm:grid-cols-4 sm:divide-x sm:divide-y-0">
-                    <div className="pb-2.5 sm:pb-0 sm:pr-4">
-                      <p className="text-[11px] font-medium text-slate-500">Total Halaman</p>
+                <section className="rounded-2xl border border-slate-200 bg-white p-3.5 md:p-4">
+                  <div
+                    className={`grid grid-cols-2 gap-px overflow-hidden rounded-xl bg-slate-100 ${
+                      !isNativeApp ? 'sm:grid-cols-4' : ''
+                    }`}
+                  >
+                    <div className="min-w-0 bg-white px-3 py-2.5">
+                      <p className="truncate text-[11px] font-medium text-slate-500">Total Halaman</p>
                       <p className="mt-0.5 text-lg font-bold text-slate-900 tabular-nums">
                         {reportPages.length} Hal
                       </p>
                     </div>
-                    <div className="pb-2.5 sm:px-4 sm:pb-0">
-                      <p className="text-[11px] font-medium text-slate-500">Intermezzo Pembuka</p>
+                    <div className="min-w-0 bg-white px-3 py-2.5">
+                      <p className="truncate text-[11px] font-medium text-slate-500">Intermezzo</p>
                       <p className="mt-0.5 text-lg font-bold text-slate-900 tabular-nums">
                         {intermezzoOpeningCount}
                         <span className="text-xs font-normal text-slate-400"> / 8 foto</span>
                       </p>
                     </div>
-                    <div className="pt-2.5 sm:px-4 sm:pt-0">
-                      <p className="text-[11px] font-medium text-slate-500">Foto Penerima KPM</p>
+                    <div className="min-w-0 bg-white px-3 py-2.5">
+                      <p className="truncate text-[11px] font-medium text-slate-500">Foto Penerima</p>
                       <p className="mt-0.5 text-lg font-bold text-teal-700 tabular-nums">
                         {kpmStats.withPhotoCount}
                         <span className="text-xs font-normal text-slate-400">
@@ -1835,8 +1843,8 @@ export function MenuLaporanView({
                         </span>
                       </p>
                     </div>
-                    <div className="pt-2.5 sm:pl-4 sm:pt-0">
-                      <p className="text-[11px] font-medium text-slate-500">Foto Penutup</p>
+                    <div className="min-w-0 bg-white px-3 py-2.5">
+                      <p className="truncate text-[11px] font-medium text-slate-500">Foto Penutup</p>
                       <p className="mt-0.5 text-lg font-bold text-slate-900 tabular-nums">
                         {activeAlbum.closingPhotos.length}
                         <span className="text-xs font-normal text-slate-400"> foto</span>
@@ -1910,7 +1918,11 @@ export function MenuLaporanView({
                       </p>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-1.5">
+                    <div
+                      className={`flex flex-wrap items-center gap-1.5 ${
+                        isNativeApp ? 'w-full justify-between' : ''
+                      }`}
+                    >
                       {/* Quick Orientation Switcher */}
                       <div className="flex items-center gap-0.5 rounded-lg bg-slate-100 p-0.5">
                         <button
@@ -1940,6 +1952,7 @@ export function MenuLaporanView({
                       {reportPages.length > 0 && (
                         <>
                           {/* Quick Jump */}
+                          {!isNativeApp && (
                           <div className="hidden items-center gap-1 rounded-lg bg-slate-100 p-0.5 sm:flex">
                             <button
                               type="button"
@@ -1979,6 +1992,7 @@ export function MenuLaporanView({
                               </button>
                             )}
                           </div>
+                          )}
 
                           <div className="flex items-center gap-1">
                             <button
@@ -2013,7 +2027,7 @@ export function MenuLaporanView({
                   </div>
 
                   {/* Area Meja Kertas F4 */}
-                  <div className="bg-slate-100/90 p-3 sm:p-6">
+                  <div className={`bg-slate-100/90 p-3 ${!isNativeApp ? 'sm:p-6' : ''}`}>
                     {!activePreviewPage ? (
                       <div
                         className={`mx-auto flex flex-col items-center justify-center rounded-lg border border-dashed border-slate-300 bg-white p-6 text-center ${
@@ -2611,13 +2625,13 @@ export function MenuLaporanView({
                                     setCustomPageRangeInput(String(activePreviewPage.pageNumber));
                                   }
                                 }}
-                                className={`min-h-[34px] rounded-lg px-2 text-xs font-semibold transition-colors whitespace-nowrap tabular-nums disabled:opacity-60 ${
+                                className={`flex min-h-[34px] min-w-0 items-center justify-center overflow-hidden rounded-lg px-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap tabular-nums disabled:opacity-60 sm:px-2 sm:text-xs ${
                                   active
                                     ? 'bg-white text-slate-900 shadow-xs'
                                     : 'text-slate-600 hover:text-slate-900'
                                 }`}
                               >
-                                {opt.label}
+                                <span className="truncate">{opt.label}</span>
                               </button>
                             );
                           })}
@@ -2721,28 +2735,28 @@ export function MenuLaporanView({
                       type="button"
                       disabled={!canExportSelectedPages}
                       onClick={() => void handleExportPdf()}
-                      className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-teal-700 px-5 text-sm font-semibold text-white transition-colors hover:bg-teal-800 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600"
+                      className="inline-flex min-h-[44px] w-full min-w-0 items-center justify-center gap-2 overflow-hidden rounded-xl bg-teal-700 px-4 text-xs font-semibold text-white transition-colors hover:bg-teal-800 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600 sm:px-5 sm:text-sm"
                     >
                       {isExporting ? (
                         <>
-                          <Loader2 className="h-4 w-4 animate-spin" />
-                          <span>
+                          <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                          <span className="truncate">
                             Sedang Menyusun PDF F4{' '}
                             {orientation === 'landscape' ? 'Landscape' : 'Portrait'}...
                           </span>
                         </>
                       ) : (
                         <>
-                          <Download className="h-4 w-4" />
-                          <span className="tabular-nums">
+                          <Download className="h-4 w-4 shrink-0" />
+                          <span className="truncate tabular-nums">
                             {exportPageScope === 'all'
                               ? activeLaporanFotoSubmitted
                                 ? `Download Ulang PDF (${reportPages.length} Hal · F4 ${orientation === 'landscape' ? 'Landscape' : 'Portrait'})`
-                                : `Download PDF Laporan (${reportPages.length} Halaman · F4 ${orientation === 'landscape' ? 'Landscape' : 'Portrait'})`
+                                : `Download PDF (${reportPages.length} Hal · F4 ${orientation === 'landscape' ? 'Landscape' : 'Portrait'})`
                               : exportPageScope === 'current' && activePreviewPage
                                 ? `Download PDF Hal ${activePreviewPage.pageNumber} (F4 ${orientation === 'landscape' ? 'Landscape' : 'Portrait'})`
                                 : targetExportPages.length > 0
-                                  ? `Download PDF ${targetExportPages.length} Hal Pilihan (Hal ${targetExportCompactLabel})`
+                                  ? `Download PDF ${targetExportPages.length} Hal (Hal ${targetExportCompactLabel})`
                                   : 'Pilih Halaman Terlebih Dahulu'}
                           </span>
                         </>

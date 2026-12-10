@@ -21,6 +21,7 @@ import { DEFAULT_PDF_COLUMN_KEYS } from '../utils/pdfFormatHelpers';
 import { exportKpmTableToPdf } from '../utils/pdfExporter';
 import { exportKpmTableToXlsx } from '../utils/xlsxExporter';
 import { FilterSelect, SegmentedTabs } from './FormControls';
+import { useIsDesktopWeb } from '../utils/platform';
 
 interface DownloadStandalonePanelProps {
   records: KpmRecord[];
@@ -41,6 +42,7 @@ export function DownloadStandalonePanel({
   reportTemplate,
   proposalSlotMap = {},
 }: DownloadStandalonePanelProps) {
+  const isDesktopWeb = useIsDesktopWeb();
   const [sourceMode, setSourceMode] = useState<'database' | 'arsip'>('database');
   const [yearFilter, setYearFilter] = useState('all');
   const [kecamatanFilter, setKecamatanFilter] = useState('all');
@@ -282,9 +284,10 @@ export function DownloadStandalonePanel({
 
   return (
     <div className="space-y-5">
-      <div className="max-w-lg">
+      <div className={isDesktopWeb ? 'max-w-lg' : 'w-full'}>
         <SegmentedTabs
           value={sourceMode}
+          stacked={!isDesktopWeb}
           onChange={(v) => {
             setSourceMode(v);
             setFeedback(null);
@@ -296,10 +299,18 @@ export function DownloadStandalonePanel({
         />
       </div>
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start">
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4 lg:col-span-7">
-          <div className="flex items-center justify-between gap-2">
-            <div>
+      <div
+        className={`grid grid-cols-1 gap-5 ${
+          isDesktopWeb ? 'lg:grid-cols-12 lg:items-start lg:gap-6' : ''
+        }`}
+      >
+        <div
+          className={`space-y-4 rounded-2xl border border-slate-200 bg-white p-4 md:p-5 ${
+            isDesktopWeb ? 'lg:col-span-7' : ''
+          }`}
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
               <h2 className="text-sm font-bold text-slate-900">Filter Domisili &amp; Atribut</h2>
               <p className="mt-0.5 text-xs text-slate-500">
                 Saring data sebelum diunduh ke PDF F4 atau Excel.
@@ -309,7 +320,7 @@ export function DownloadStandalonePanel({
               <button
                 type="button"
                 onClick={resetFilters}
-                className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-teal-700 hover:bg-teal-50"
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-teal-700 hover:bg-teal-50 whitespace-nowrap"
               >
                 <X className="h-3.5 w-3.5" />
                 <span>Reset ({activeFiltersCount})</span>
@@ -317,7 +328,7 @@ export function DownloadStandalonePanel({
             )}
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className={`grid grid-cols-1 gap-3 ${isDesktopWeb ? 'sm:grid-cols-2' : ''}`}>
             <div>
               <label className="mb-1.5 block text-xs font-semibold text-slate-700">Tahun</label>
               <FilterSelect ariaLabel="Filter tahun" value={yearFilter} onChange={setYearFilter}>
@@ -432,7 +443,11 @@ export function DownloadStandalonePanel({
           </label>
         </div>
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4 lg:col-span-5 lg:sticky lg:top-24">
+        <div
+          className={`space-y-4 rounded-2xl border border-slate-200 bg-white p-4 md:p-5 ${
+            isDesktopWeb ? 'lg:sticky lg:top-24 lg:col-span-5' : ''
+          }`}
+        >
           <div>
             <p className="text-[11px] font-semibold uppercase tracking-wider text-teal-700">
               Ringkasan Ekspor

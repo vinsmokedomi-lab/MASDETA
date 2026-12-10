@@ -2673,7 +2673,7 @@ export function MenuDownloadView({
               aria-label="Pindah format download"
               value={activeHubMode}
               onChange={(e) => openDownloadMode(e.target.value as DownloadHubMode)}
-              className="h-9 max-w-[132px] shrink-0 rounded-xl border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-700 focus:border-teal-700 focus:outline-none"
+              className="h-9 max-w-[116px] shrink-0 rounded-xl border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-700 focus:border-teal-700 focus:outline-none"
             >
               {DOWNLOAD_FORMAT_CATALOG.map((item) => (
                 <option key={item.id} value={item.id}>
@@ -2742,7 +2742,7 @@ export function MenuDownloadView({
                     <p className="mt-0.5 text-xs text-slate-500">{group.description}</p>
                   </div>
 
-                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  <div className={`grid grid-cols-1 gap-3 ${!isNativeApp ? 'md:grid-cols-2' : ''}`}>
                     {groupItems.map(({ id, label, subtitle, formatNote, Icon }) => (
                       <button
                         key={id}
@@ -2942,13 +2942,13 @@ export function MenuDownloadView({
                                   key={opt.value}
                                   type="button"
                                   onClick={() => handleSelectProposalTipe(opt.value)}
-                                  className={`min-h-[34px] rounded-lg px-2 text-xs font-semibold transition-all ${
+                                  className={`flex min-h-[34px] min-w-0 items-center justify-center overflow-hidden rounded-lg px-1.5 text-[11px] font-semibold transition-all whitespace-nowrap sm:px-2 sm:text-xs ${
                                     active
                                       ? 'bg-teal-700 text-white shadow-xs'
                                       : 'text-slate-600 hover:bg-white/80 hover:text-slate-900'
                                   }`}
                                 >
-                                  {opt.label}
+                                  <span className="truncate">{opt.label}</span>
                                 </button>
                               );
                             })}

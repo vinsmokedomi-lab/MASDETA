@@ -79,7 +79,7 @@ export function FilterSelect({
   className = '',
 }: FilterSelectProps) {
   return (
-    <div className={`relative ${className}`}>
+    <div className={`relative min-w-0 max-w-full ${className}`}>
       <select
         aria-label={ariaLabel}
         value={value}
@@ -123,7 +123,7 @@ export function SegmentedTabs<K extends string>({
   return (
     <div
       role="tablist"
-      className={`${stacked ? 'grid' : 'flex'} gap-0.5 rounded-xl bg-slate-200/70 p-0.5 ${className}`}
+      className={`${stacked ? 'grid' : 'flex'} w-full max-w-full overflow-hidden gap-0.5 rounded-xl bg-slate-200/70 p-0.5 ${className}`}
       style={stacked ? { gridTemplateColumns: `repeat(${tabs.length}, minmax(0, 1fr))` } : undefined}
     >
       {tabs.map((tab) => {
@@ -135,10 +135,10 @@ export function SegmentedTabs<K extends string>({
             role="tab"
             aria-selected={active}
             onClick={() => onChange(tab.key)}
-            className={`relative flex min-w-0 items-center justify-center rounded-lg font-semibold leading-none transition-colors ${
+            className={`relative flex min-w-0 overflow-hidden items-center justify-center rounded-lg font-semibold leading-none transition-colors ${
               stacked
                 ? 'min-h-[40px] flex-col gap-1 px-1 py-1 text-[10px]'
-                : 'min-h-[34px] flex-auto gap-1 px-1.5 text-[11px]'
+                : 'min-h-[36px] flex-1 gap-1 px-1.5 text-[11px]'
             } ${
               active ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
             }`}

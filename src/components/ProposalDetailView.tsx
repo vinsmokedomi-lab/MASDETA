@@ -2241,7 +2241,7 @@ export function ProposalDetailView({
   const overviewAndDtsenBlock = (
     <>
         {/* Hero Overview Card */}
-        <section className="rounded-3xl border border-slate-200 bg-white p-5">
+        <section className="rounded-3xl border border-slate-200 bg-white p-4 md:p-5">
           {/* Header: Judul + Status Kunci Halus + Baris Metadata Bersih */}
           <div className="space-y-1.5">
             <div className="flex items-start justify-between gap-3">
@@ -2493,7 +2493,11 @@ export function ProposalDetailView({
                     </span>
                   </div>
 
-                  <div className="mt-2 grid grid-cols-1 gap-x-5 sm:grid-cols-2">
+                  <div
+                    className={`mt-2 grid grid-cols-1 gap-x-5 ${
+                      isDesktopWeb ? 'sm:grid-cols-2' : ''
+                    }`}
+                  >
                     {checklistSummary.manualItems.map((item) => {
                       const isBusy = togglingChecklistKey === item.key;
                       const isDinasBlocked =
@@ -2657,13 +2661,13 @@ export function ProposalDetailView({
                         executionStatus: opt.value as ProposalExecutionStatus,
                       });
                     }}
-                    className={`inline-flex min-h-[36px] items-center justify-center rounded-lg px-2 text-xs font-semibold transition-all whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50 ${
+                    className={`inline-flex min-h-[38px] min-w-0 overflow-hidden items-center justify-center rounded-lg px-1.5 text-[11px] sm:px-2 sm:text-xs font-semibold transition-all whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50 ${
                       isActive
                         ? opt.activeClass
                         : 'text-slate-500 hover:text-slate-800'
                     }`}
                   >
-                    {opt.label}
+                    <span className="truncate">{opt.label}</span>
                   </button>
                 );
               })}
@@ -2697,40 +2701,82 @@ export function ProposalDetailView({
             </div>
           ) : (
             <div className="mt-4 space-y-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => onViewKpmInProposal(proposal.namaProposal, proposal.tahun)}
-                  className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl bg-teal-700 px-4 text-sm font-semibold text-white transition-colors hover:bg-teal-800 whitespace-nowrap"
-                >
-                  <Users className="h-4 w-4 shrink-0" />
-                  <span className="truncate">Lihat Daftar KPM ({kpmCounts.total})</span>
-                </button>
-
-                {onOpenPhotoGallery && (
+              {isDesktopWeb ? (
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => onOpenPhotoGallery(proposal.id)}
-                    className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-teal-200 bg-teal-50/80 px-3.5 text-xs font-semibold text-teal-800 transition-colors hover:bg-teal-100 active:scale-[0.98] whitespace-nowrap"
+                    onClick={() => onViewKpmInProposal(proposal.namaProposal, proposal.tahun)}
+                    className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl bg-teal-700 px-4 text-sm font-semibold text-white transition-colors hover:bg-teal-800 whitespace-nowrap"
                   >
-                    <Images className="h-4 w-4 shrink-0" />
-                    <span>Galeri Foto</span>
+                    <Users className="h-4 w-4 shrink-0" />
+                    <span className="truncate">Lihat Daftar KPM ({kpmCounts.total})</span>
                   </button>
-                )}
 
-                {proposal.status !== 'locked' && canUpdate && onTransferKpm && (
+                  {onOpenPhotoGallery && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenPhotoGallery(proposal.id)}
+                      className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-teal-200 bg-teal-50/80 px-3.5 text-xs font-semibold text-teal-800 transition-colors hover:bg-teal-100 active:scale-[0.98] whitespace-nowrap"
+                    >
+                      <Images className="h-4 w-4 shrink-0" />
+                      <span>Galeri Foto</span>
+                    </button>
+                  )}
+
+                  {proposal.status !== 'locked' && canUpdate && onTransferKpm && (
+                    <button
+                      type="button"
+                      disabled={isOffline}
+                      onClick={openTransferModal}
+                      aria-label="Transfer KPM ke Proposal Lain"
+                      title={isOffline ? 'Mode Offline (Hanya Baca)' : 'Transfer KPM ke Proposal Lain'}
+                      className="inline-flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-teal-700 transition-colors hover:bg-slate-100 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400"
+                    >
+                      <ArrowRightLeft className="h-4 w-4" />
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-2">
                   <button
                     type="button"
-                    disabled={isOffline}
-                    onClick={openTransferModal}
-                    aria-label="Transfer KPM ke Proposal Lain"
-                    title={isOffline ? 'Mode Offline (Hanya Baca)' : 'Transfer KPM ke Proposal Lain'}
-                    className="inline-flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-teal-700 transition-colors hover:bg-slate-100 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400"
+                    onClick={() => onViewKpmInProposal(proposal.namaProposal, proposal.tahun)}
+                    className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-teal-700 px-4 text-sm font-semibold text-white transition-colors hover:bg-teal-800 whitespace-nowrap"
                   >
-                    <ArrowRightLeft className="h-4 w-4" />
+                    <Users className="h-4 w-4 shrink-0" />
+                    <span className="truncate">Lihat Daftar KPM ({kpmCounts.total})</span>
                   </button>
-                )}
-              </div>
+
+                  {(onOpenPhotoGallery || (proposal.status !== 'locked' && canUpdate && onTransferKpm)) && (
+                    <div className="flex items-center gap-2">
+                      {onOpenPhotoGallery && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenPhotoGallery(proposal.id)}
+                          className="inline-flex min-h-[42px] min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl border border-teal-200 bg-teal-50/80 px-3 text-xs font-semibold text-teal-800 transition-colors hover:bg-teal-100 active:scale-[0.98] whitespace-nowrap"
+                        >
+                          <Images className="h-4 w-4 shrink-0" />
+                          <span className="truncate">Galeri Foto</span>
+                        </button>
+                      )}
+
+                      {proposal.status !== 'locked' && canUpdate && onTransferKpm && (
+                        <button
+                          type="button"
+                          disabled={isOffline}
+                          onClick={openTransferModal}
+                          aria-label="Transfer KPM ke Proposal Lain"
+                          title={isOffline ? 'Mode Offline (Hanya Baca)' : 'Transfer KPM ke Proposal Lain'}
+                          className="inline-flex min-h-[42px] min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 active:scale-[0.98] whitespace-nowrap disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400"
+                        >
+                          <ArrowRightLeft className="h-4 w-4 shrink-0 text-teal-700" />
+                          <span className="truncate">Transfer KPM</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {emptySlotsCount > 0 && (
                 <button
@@ -2791,8 +2837,12 @@ export function ProposalDetailView({
               Belum ada data KPM pada proposal ini.
             </p>
           ) : (
-            <div className="mt-4 flex items-center gap-4">
-              <div className="relative h-28 w-28 shrink-0">
+            <div className="mt-4 flex items-center gap-3 md:gap-4">
+              <div
+                className={`relative shrink-0 ${
+                  isDesktopWeb ? 'h-28 w-28' : 'h-24 w-24'
+                }`}
+              >
                 <svg viewBox="0 0 100 100" className="h-full w-full -rotate-90">
                   <circle
                     cx="50"
@@ -2956,28 +3006,28 @@ export function ProposalDetailView({
                 type="button"
                 disabled={proposalRecords.length === 0 || bastBusy}
                 onClick={() => void handleExportProposalBast()}
-                className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-teal-700 px-2.5 text-xs font-semibold text-white transition-colors hover:bg-teal-800 disabled:opacity-50"
+                className="inline-flex min-h-[42px] w-full min-w-0 overflow-hidden items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-teal-700 px-2 text-[11px] sm:px-2.5 sm:text-xs font-semibold text-white transition-colors hover:bg-teal-800 disabled:opacity-50"
               >
                 {bastBusy ? (
                   <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
                 ) : (
                   <FileCheck2 className="h-3.5 w-3.5 shrink-0" />
                 )}
-                <span>Cetak BAST</span>
+                <span className="truncate">Cetak BAST</span>
               </button>
 
               <button
                 type="button"
                 disabled={proposalRecords.length === 0 || sptjmBusy}
                 onClick={() => void handleExportProposalSptjm()}
-                className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 disabled:opacity-50"
+                className="inline-flex min-h-[42px] w-full min-w-0 overflow-hidden items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-300 bg-white px-2 text-[11px] sm:px-2.5 sm:text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 disabled:opacity-50"
               >
                 {sptjmBusy ? (
                   <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
                 ) : (
                   <FileText className="h-3.5 w-3.5 shrink-0 text-teal-700" />
                 )}
-                <span>Download SPTJM</span>
+                <span className="truncate">Download SPTJM</span>
               </button>
             </div>
 
@@ -2987,56 +3037,56 @@ export function ProposalDetailView({
                 type="button"
                 disabled={(proposalRecords.length === 0 && emptySlotsCount === 0) || kpmPdfBusy}
                 onClick={() => void handleExportProposalKpmPdf()}
-                className="inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-slate-50/70 px-2.5 text-xs font-medium text-slate-700 transition-colors hover:border-slate-300 hover:bg-white disabled:cursor-not-allowed disabled:opacity-50"
+                className="inline-flex min-h-[40px] w-full min-w-0 overflow-hidden items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-slate-50/70 px-2 text-[11px] sm:px-2.5 sm:text-xs font-medium text-slate-700 transition-colors hover:border-slate-300 hover:bg-white disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {kpmPdfBusy ? (
                   <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
                 ) : (
                   <Download className="h-3.5 w-3.5 shrink-0 text-slate-500" />
                 )}
-                <span>Data KPM (PDF)</span>
+                <span className="truncate">Data KPM (PDF)</span>
               </button>
 
               <button
                 type="button"
                 disabled={(proposalRecords.length === 0 && emptySlotsCount === 0) || kpmXlsxBusy}
                 onClick={() => void handleExportProposalKpmXlsx()}
-                className="inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-slate-50/70 px-2.5 text-xs font-medium text-slate-700 transition-colors hover:border-slate-300 hover:bg-white disabled:cursor-not-allowed disabled:opacity-50"
+                className="inline-flex min-h-[40px] w-full min-w-0 overflow-hidden items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-slate-50/70 px-2 text-[11px] sm:px-2.5 sm:text-xs font-medium text-slate-700 transition-colors hover:border-slate-300 hover:bg-white disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {kpmXlsxBusy ? (
                   <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
                 ) : (
                   <FileSpreadsheet className="h-3.5 w-3.5 shrink-0 text-slate-500" />
                 )}
-                <span>Data KPM (Excel)</span>
+                <span className="truncate">Data KPM (Excel)</span>
               </button>
 
               <button
                 type="button"
                 disabled={dinsosFixedCount === 0 || dinsosBusy}
                 onClick={() => void handleExportProposalDinsos()}
-                className="inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-slate-50/70 px-2.5 text-xs font-medium text-slate-700 transition-colors hover:border-slate-300 hover:bg-white disabled:opacity-50"
+                className="inline-flex min-h-[40px] w-full min-w-0 overflow-hidden items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-slate-50/70 px-2 text-[11px] sm:px-2.5 sm:text-xs font-medium text-slate-700 transition-colors hover:border-slate-300 hover:bg-white disabled:opacity-50"
               >
                 {dinsosBusy ? (
                   <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
                 ) : (
                   <Tag className="h-3.5 w-3.5 shrink-0 text-slate-500" />
                 )}
-                <span className="tabular-nums">Nomor DINSOS ({dinsosFixedCount})</span>
+                <span className="truncate tabular-nums">No. DINSOS ({dinsosFixedCount})</span>
               </button>
 
               <button
                 type="button"
                 disabled={(proposalRecords.length === 0 && emptySlotsCount === 0) || absensiBusy}
                 onClick={openAbsensiModal}
-                className="inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-slate-50/70 px-2.5 text-xs font-medium text-slate-700 transition-colors hover:border-slate-300 hover:bg-white disabled:opacity-50"
+                className="inline-flex min-h-[40px] w-full min-w-0 overflow-hidden items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-slate-50/70 px-2 text-[11px] sm:px-2.5 sm:text-xs font-medium text-slate-700 transition-colors hover:border-slate-300 hover:bg-white disabled:opacity-50"
               >
                 {absensiBusy ? (
                   <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
                 ) : (
                   <ClipboardCheck className="h-3.5 w-3.5 shrink-0 text-slate-500" />
                 )}
-                <span>Absensi (PDF)</span>
+                <span className="truncate">Absensi (PDF)</span>
               </button>
             </div>
 
@@ -3044,11 +3094,11 @@ export function ProposalDetailView({
               <button
                 type="button"
                 onClick={() => onOpenProposalBuilder(proposal.id)}
-                className="flex min-h-[40px] w-full items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-800 transition-colors hover:border-slate-300 hover:bg-slate-50"
+                className="flex min-h-[42px] w-full items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-800 transition-colors hover:border-slate-300 hover:bg-slate-50"
               >
-                <span className="inline-flex items-center gap-2">
+                <span className="inline-flex min-w-0 items-center gap-2">
                   <FileText className="h-3.5 w-3.5 shrink-0 text-teal-700" />
-                  <span>Buat Proposal (F4 · OPD / Wilayah)</span>
+                  <span className="truncate">Buat Proposal (F4 · OPD / Wilayah)</span>
                 </span>
                 <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" />
               </button>
@@ -3071,13 +3121,13 @@ export function ProposalDetailView({
                 expandedSections.subItemTracker ? 'border-b border-slate-100' : ''
               }`}
             >
-              <div className="flex min-w-0 items-center gap-2">
+              <div className="flex min-w-0 items-center gap-1.5">
                 <PackageCheck className="h-4 w-4 shrink-0 text-teal-700" />
                 <h2 className="truncate text-sm font-bold text-slate-900">
                   Pantauan Item &amp; Sub-Item
                 </h2>
-                <span className="shrink-0 text-xs font-medium text-slate-500 tabular-nums">
-                  · {subItemTrackerData.counts.incomplete} Belum Lengkap
+                <span className="shrink-0 whitespace-nowrap text-[11px] font-medium text-slate-500 tabular-nums">
+                  · {subItemTrackerData.counts.incomplete} Belum
                 </span>
               </div>
               <ChevronDown
@@ -4623,8 +4673,8 @@ export function ProposalDetailView({
       {/* Persistent Bottom-Right Floating Pencil Edit Proposal Button */}
       {canUpdate && (
         <div
-          className={`pointer-events-none fixed bottom-6 left-1/2 z-30 flex w-full max-w-md -translate-x-1/2 justify-end px-4 ${
-            !isNativeApp ? 'md:left-auto md:right-6 md:w-auto md:max-w-none md:translate-x-0 md:px-0' : ''
+          className={`pointer-events-none fixed bottom-[calc(1.5rem+env(safe-area-inset-bottom))] left-1/2 z-30 flex w-full max-w-md -translate-x-1/2 justify-end px-4 ${
+            !isNativeApp ? 'md:bottom-6 md:left-auto md:right-6 md:w-auto md:max-w-none md:translate-x-0 md:px-0' : ''
           }`}
         >
           <button

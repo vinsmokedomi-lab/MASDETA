@@ -945,7 +945,7 @@ export function ChatView({
         {/* Bottom Composer */}
         <form
           onSubmit={handleSend}
-          className={`fixed bottom-0 left-1/2 z-30 flex w-full -translate-x-1/2 items-center gap-2 border-t border-slate-200 bg-white px-3 py-2.5 ${
+          className={`fixed bottom-0 left-1/2 z-30 flex w-full -translate-x-1/2 items-center gap-2 border-t border-slate-200 bg-white px-3 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] ${
             isNativeApp ? 'max-w-md' : ''
           }`}
         >
@@ -959,7 +959,7 @@ export function ChatView({
                 ? 'Mode offline (hanya baca)...'
                 : `Tulis pesan untuk ${activePeerDisplayName}...`
             }
-            className="min-h-[44px] flex-1 rounded-xl border border-slate-300 bg-slate-50 px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-700 focus:bg-white focus:outline-none disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400"
+            className="min-h-[44px] min-w-0 flex-1 rounded-xl border border-slate-300 bg-slate-50 px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-700 focus:bg-white focus:outline-none disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400"
           />
           <button
             type="submit"

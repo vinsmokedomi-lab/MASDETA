@@ -845,8 +845,8 @@ export function ProposalForm({
 
           {/* Sticky Bottom Action Bar constrained to Mobile Screen */}
           <div
-            className={`fixed bottom-0 left-1/2 z-30 w-full max-w-md -translate-x-1/2 border-t border-slate-200 bg-white/95 px-4 py-2.5 backdrop-blur-md ${
-              !isNativeApp ? 'md:left-64 md:right-0 md:w-auto md:max-w-none md:translate-x-0 md:px-6' : ''
+            className={`fixed bottom-0 left-1/2 z-30 w-full max-w-md -translate-x-1/2 border-t border-slate-200 bg-white/95 px-4 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] backdrop-blur-md ${
+              !isNativeApp ? 'md:left-64 md:right-0 md:w-auto md:max-w-none md:translate-x-0 md:px-6 md:py-2.5' : ''
             }`}
           >
             <div
@@ -866,24 +866,24 @@ export function ProposalForm({
               <button
                 type="submit"
                 disabled={isFormReadOnly}
-                className={`inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl bg-teal-700 px-5 text-sm font-semibold text-white transition-colors hover:bg-teal-800 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600 whitespace-nowrap ${
+                className={`inline-flex min-h-[44px] min-w-0 flex-1 overflow-hidden items-center justify-center gap-2 rounded-xl bg-teal-700 px-4 text-sm font-semibold text-white transition-colors hover:bg-teal-800 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600 whitespace-nowrap ${
                   !isNativeApp ? 'md:flex-none md:min-w-[200px]' : ''
                 }`}
               >
                 {isPersistedLocked ? (
                   <>
-                    <Lock className="h-4 w-4" />
-                    <span>Terkunci</span>
+                    <Lock className="h-4 w-4 shrink-0" />
+                    <span className="truncate">Terkunci</span>
                   </>
                 ) : isOffline ? (
                   <>
-                    <Lock className="h-4 w-4" />
-                    <span>Mode Read-Only</span>
+                    <Lock className="h-4 w-4 shrink-0" />
+                    <span className="truncate">Mode Read-Only</span>
                   </>
                 ) : (
                   <>
-                    <Check className="h-4 w-4" />
-                    <span>Simpan Perubahan</span>
+                    <Check className="h-4 w-4 shrink-0" />
+                    <span className="truncate">Simpan Perubahan</span>
                   </>
                 )}
               </button>

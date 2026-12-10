@@ -117,6 +117,7 @@ import {
   PhotoDocCategory,
   PhotoUploadJobSummary,
   retryPhotoUploadJob,
+  saveCameraFileToDeviceGallery,
   subscribePhotoUploadJobs,
 } from '../utils/photoUploadManager';
 
@@ -788,6 +789,13 @@ export function KpmDetailView({
     setDocBusySlot(target.existingDoc ? `${target.category}:${target.existingDoc.id}` : target.category);
     setDocBusyAction('preparing');
     try {
+      if (target.source === 'camera') {
+        void saveCameraFileToDeviceGallery({
+          file,
+          kpmName: record.nama,
+          slotLabel: target.label,
+        });
+      }
       const uploaded = await uploadImageDocumentToDrive(file, target.existingDoc);
       const nextDocs: KpmDocuments = {
         ...record.documents,
@@ -1310,7 +1318,7 @@ export function KpmDetailView({
                       type="button"
                       disabled={isProposalLocked || !canUpdate || isOffline}
                       onClick={() => handleClickStatus(st.key)}
-                      className={`min-h-[38px] rounded-xl px-2 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+                      className={`min-h-[40px] min-w-0 overflow-hidden rounded-xl px-1.5 sm:px-2 text-[11px] sm:text-xs font-semibold whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
                         record.validasi === st.key
                           ? st.key === 'accepted'
                             ? 'bg-teal-700 text-white'
@@ -1320,7 +1328,7 @@ export function KpmDetailView({
                           : 'border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
                       }`}
                     >
-                      {st.label}
+                      <span className="truncate">{st.label}</span>
                     </button>
                   ))}
                 </div>
@@ -1336,7 +1344,7 @@ export function KpmDetailView({
               type="button"
               disabled={isDownloadingPdf}
               onClick={() => void handleDownloadKpmPdf()}
-              className="inline-flex min-h-[42px] items-center justify-center gap-1 rounded-xl bg-teal-700 px-2 text-xs font-semibold text-white transition-colors hover:bg-teal-800 disabled:opacity-60"
+              className="inline-flex min-h-[42px] min-w-0 overflow-hidden items-center justify-center gap-1 whitespace-nowrap rounded-xl bg-teal-700 px-2 text-xs font-semibold text-white transition-colors hover:bg-teal-800 disabled:opacity-60"
             >
               {isDownloadingPdf ? (
                 <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
@@ -1352,7 +1360,7 @@ export function KpmDetailView({
               type="button"
               disabled={isDownloadingKuponPdf}
               onClick={handleOpenSingleKuponModal}
-              className="inline-flex min-h-[42px] items-center justify-center gap-1 rounded-xl border border-teal-200 bg-teal-50/70 px-2 text-xs font-semibold text-teal-800 transition-colors hover:bg-teal-100 disabled:opacity-60"
+              className="inline-flex min-h-[42px] min-w-0 overflow-hidden items-center justify-center gap-1 whitespace-nowrap rounded-xl border border-teal-200 bg-teal-50/70 px-2 text-xs font-semibold text-teal-800 transition-colors hover:bg-teal-100 disabled:opacity-60"
             >
               {isDownloadingKuponPdf ? (
                 <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
@@ -1366,7 +1374,7 @@ export function KpmDetailView({
               type="button"
               disabled={isOffline}
               onClick={handleOpenShareModal}
-              className="inline-flex min-h-[42px] items-center justify-center gap-1 rounded-xl border border-teal-200 bg-teal-50/70 px-2 text-xs font-semibold text-teal-800 transition-colors hover:bg-teal-100 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400"
+              className="inline-flex min-h-[42px] min-w-0 overflow-hidden items-center justify-center gap-1 whitespace-nowrap rounded-xl border border-teal-200 bg-teal-50/70 px-2 text-xs font-semibold text-teal-800 transition-colors hover:bg-teal-100 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400"
             >
               <Share2 className="h-3.5 w-3.5 shrink-0" />
               <span className="truncate">Chat</span>
@@ -2917,8 +2925,8 @@ export function KpmDetailView({
 
       {/* Persistent Bottom-Right Floating Pencil Edit KPM Button */}
       <div
-        className={`pointer-events-none fixed bottom-6 left-1/2 z-30 flex w-full max-w-md -translate-x-1/2 justify-end px-4 ${
-          !isNativeApp ? 'md:left-auto md:right-6 md:w-auto md:max-w-none md:translate-x-0 md:px-0' : ''
+        className={`pointer-events-none fixed bottom-[calc(1.5rem+env(safe-area-inset-bottom))] left-1/2 z-30 flex w-full max-w-md -translate-x-1/2 justify-end px-4 ${
+          !isNativeApp ? 'md:bottom-6 md:left-auto md:right-6 md:w-auto md:max-w-none md:translate-x-0 md:px-0' : ''
         }`}
       >
         <button

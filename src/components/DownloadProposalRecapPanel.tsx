@@ -30,6 +30,7 @@ import {
   exportProposalRecapToXlsx,
 } from '../utils/proposalRecapExporter';
 import { FilterSelect, SegmentedTabs } from './FormControls';
+import { useIsDesktopWeb } from '../utils/platform';
 
 interface DownloadProposalRecapPanelProps {
   proposals: ProposalRecord[];
@@ -52,6 +53,7 @@ export function DownloadProposalRecapPanel({
   proposalReportMetaMap = {},
   reportTemplate,
 }: DownloadProposalRecapPanelProps) {
+  const isDesktopWeb = useIsDesktopWeb();
   const yearOptions = useMemo(() => {
     const set = new Set<string>(TAHUN_OPTIONS);
     proposals.forEach((p) => {
@@ -210,9 +212,13 @@ export function DownloadProposalRecapPanel({
   };
 
   return (
-    <div className="space-y-5 lg:grid lg:grid-cols-12 lg:items-start lg:gap-6 lg:space-y-0">
+    <div
+      className={`space-y-5 ${
+        isDesktopWeb ? 'lg:grid lg:grid-cols-12 lg:items-start lg:gap-6 lg:space-y-0' : ''
+      }`}
+    >
       {/* Kolom Kiri: Filter & Aksi Ekspor */}
-      <div className="space-y-4 lg:sticky lg:top-24 lg:col-span-4">
+      <div className={`space-y-4 ${isDesktopWeb ? 'lg:sticky lg:top-24 lg:col-span-4' : ''}`}>
         <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 md:p-5">
           <div className="flex items-baseline justify-between gap-2 border-b border-slate-100 pb-3">
             <div>
@@ -320,7 +326,7 @@ export function DownloadProposalRecapPanel({
               type="button"
               disabled={dataset.filteredRows.length === 0 || busyFormat !== null}
               onClick={() => void handleExport('pdf')}
-              className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-teal-700 px-4 text-sm font-semibold text-white transition-colors hover:bg-teal-800 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600"
+              className="inline-flex min-h-[44px] w-full min-w-0 items-center justify-center gap-2 overflow-hidden rounded-xl bg-teal-700 px-4 text-xs font-semibold text-white transition-colors hover:bg-teal-800 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600 sm:text-sm"
             >
               {busyFormat === 'pdf' ? (
                 <>
@@ -373,34 +379,38 @@ export function DownloadProposalRecapPanel({
       </div>
 
       {/* Kolom Kanan: Ringkasan KPI + Pratinjau Tabel Proposal */}
-      <div className="space-y-4 lg:col-span-8">
-        <section className="grid grid-cols-2 divide-y divide-slate-100 overflow-hidden rounded-2xl border border-slate-200 bg-white sm:grid-cols-5 sm:divide-x sm:divide-y-0">
-          <div className="px-3.5 py-3">
-            <p className="text-[11px] font-medium text-slate-500">Total Proposal</p>
+      <div className={`space-y-4 ${isDesktopWeb ? 'lg:col-span-8' : ''}`}>
+        <section
+          className={`grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-slate-200 bg-slate-100 ${
+            isDesktopWeb ? 'sm:grid-cols-5' : ''
+          }`}
+        >
+          <div className="min-w-0 bg-white px-3.5 py-2.5 md:py-3">
+            <p className="truncate text-[11px] font-medium text-slate-500">Total Proposal</p>
             <p className="mt-0.5 text-lg font-bold text-slate-900 tabular-nums">
               {dataset.totalProposals}
             </p>
           </div>
-          <div className="px-3.5 py-3">
-            <p className="text-[11px] font-medium text-slate-500">Berkas 6/6</p>
+          <div className="min-w-0 bg-white px-3.5 py-2.5 md:py-3">
+            <p className="truncate text-[11px] font-medium text-slate-500">Berkas 6/6</p>
             <p className="mt-0.5 text-lg font-bold text-slate-900 tabular-nums">
               {dataset.berkasCompleteCount}
             </p>
           </div>
-          <div className="px-3.5 py-3">
-            <p className="text-[11px] font-medium text-slate-500">Penyaluran 5/5</p>
+          <div className="min-w-0 bg-white px-3.5 py-2.5 md:py-3">
+            <p className="truncate text-[11px] font-medium text-slate-500">Penyaluran 5/5</p>
             <p className="mt-0.5 text-lg font-bold text-sky-700 tabular-nums">
               {dataset.penyaluranCompleteCount}
             </p>
           </div>
-          <div className="px-3.5 py-3">
-            <p className="text-[11px] font-medium text-slate-500">Sudah Dinas</p>
+          <div className="min-w-0 bg-white px-3.5 py-2.5 md:py-3">
+            <p className="truncate text-[11px] font-medium text-slate-500">Sudah Dinas</p>
             <p className="mt-0.5 text-lg font-bold text-teal-700 tabular-nums">
               {dataset.dinasSentCount}
             </p>
           </div>
-          <div className="col-span-2 px-3.5 py-3 sm:col-span-1">
-            <p className="text-[11px] font-medium text-slate-500">Belum Dinas</p>
+          <div className={`col-span-2 min-w-0 bg-white px-3.5 py-2.5 md:py-3 ${isDesktopWeb ? 'sm:col-span-1' : ''}`}>
+            <p className="truncate text-[11px] font-medium text-slate-500">Belum Dinas</p>
             <p className="mt-0.5 text-lg font-bold text-amber-700 tabular-nums">
               {dataset.notDinasCount}
             </p>
@@ -409,23 +419,23 @@ export function DownloadProposalRecapPanel({
 
         <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
-            <div>
+            <div className="min-w-0">
               <h3 className="text-xs font-bold text-slate-900">
                 Pratinjau Laporan Proposal ({visibleRows.length})
               </h3>
-              <p className="text-[11px] text-slate-500 tabular-nums">
+              <p className="truncate text-[11px] text-slate-500 tabular-nums">
                 {subtitleParts.join(' · ')}
               </p>
             </div>
 
-            <div className="relative w-full sm:w-56">
+            <div className={`relative w-full ${isDesktopWeb ? 'sm:w-56' : ''}`}>
               <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
               <input
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Cari proposal..."
-                className="min-h-[34px] w-full rounded-lg border border-slate-200 bg-slate-50 pr-7 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-teal-700 focus:bg-white focus:outline-none"
+                className="min-h-[36px] w-full rounded-lg border border-slate-200 bg-slate-50 pr-7 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-teal-700 focus:bg-white focus:outline-none"
               />
               {searchQuery && (
                 <button
@@ -449,7 +459,7 @@ export function DownloadProposalRecapPanel({
                 Ubah tahun anggaran, tipe proposal, atau status kelengkapan untuk melihat data.
               </p>
             </div>
-          ) : (
+          ) : isDesktopWeb ? (
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-left text-xs">
                 <thead>
@@ -555,6 +565,108 @@ export function DownloadProposalRecapPanel({
                   ))}
                 </tbody>
               </table>
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {visibleRows.map((row, idx) => (
+                <div key={row.proposalId} className="space-y-2 px-3.5 py-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-xs font-bold text-slate-900">
+                        <span className="mr-1 font-mono text-[11px] font-medium text-slate-400 tabular-nums">
+                          {idx + 1}.
+                        </span>
+                        {row.namaProposal}
+                      </p>
+                      <p className="mt-0.5 truncate text-[11px] text-slate-500 tabular-nums">
+                        {row.kecamatanCategory} · {row.tipe} · {row.tahun}
+                      </p>
+                    </div>
+                    <div className="shrink-0 text-right whitespace-nowrap">
+                      {row.dinasSent ? (
+                        <span className="inline-flex items-center gap-1 rounded-md bg-teal-50 px-2 py-0.5 text-[10px] font-semibold text-teal-800">
+                          <CheckCircle2 className="h-3 w-3 shrink-0" />
+                          <span>Sudah Dinas</span>
+                        </span>
+                      ) : row.isPenyaluranComplete ? (
+                        <span className="inline-flex items-center gap-1 rounded-md bg-sky-50 px-2 py-0.5 text-[10px] font-semibold text-sky-700">
+                          <Clock className="h-3 w-3 shrink-0" />
+                          <span>Siap Dinas</span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center rounded-md bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-700">
+                          Belum Dinas
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-4 gap-1.5 rounded-xl bg-slate-50 px-2.5 py-2 text-center text-[11px] tabular-nums">
+                    <div className="min-w-0">
+                      <p className="truncate text-[10px] text-slate-400">Kuota</p>
+                      <p className="truncate font-bold text-slate-800">{row.kuotaDisplay}</p>
+                    </div>
+                    <div className="min-w-0">
+                      <p className="truncate text-[10px] text-slate-400">Foto</p>
+                      <p
+                        className={`truncate font-semibold ${
+                          row.isPhotoComplete
+                            ? 'text-teal-700'
+                            : row.photoCount > 0
+                              ? 'text-amber-700'
+                              : 'text-slate-400'
+                        }`}
+                      >
+                        {row.photoDisplay}
+                      </p>
+                    </div>
+                    <div className="min-w-0">
+                      <p className="truncate text-[10px] text-slate-400">Berkas</p>
+                      <p
+                        className={`truncate font-semibold ${
+                          row.isBerkasComplete ? 'text-emerald-700' : 'text-slate-600'
+                        }`}
+                      >
+                        {row.berkasDisplay}
+                      </p>
+                    </div>
+                    <div className="min-w-0">
+                      <p className="truncate text-[10px] text-slate-400">Penyaluran</p>
+                      <p
+                        className={`truncate font-semibold ${
+                          row.isPenyaluranComplete ? 'text-sky-700' : 'text-slate-600'
+                        }`}
+                      >
+                        {row.penyaluranDisplay}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="text-slate-500">
+                      Pelaksanaan:{' '}
+                      <strong
+                        className={
+                          row.executionStatus === 'terlaksana'
+                            ? 'text-emerald-700'
+                            : row.executionStatus === 'pending'
+                              ? 'text-amber-700'
+                              : row.executionStatus === 'batal'
+                                ? 'text-rose-600'
+                                : 'text-slate-500'
+                        }
+                      >
+                        {row.executionLabel}
+                      </strong>
+                    </span>
+                    {row.dinasSent && row.dinasAtFormatted !== '-' && (
+                      <span className="truncate text-[10px] text-slate-400 tabular-nums">
+                        {row.dinasAtFormatted}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ))}
             </div>
           )}
         </section>

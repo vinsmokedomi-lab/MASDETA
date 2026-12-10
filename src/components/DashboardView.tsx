@@ -794,7 +794,7 @@ export function DashboardView({
             </button>
 
             {openHeaderMenu === 'notifications' && (
-              <div className="absolute top-12 right-0 z-40 w-80 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-lg">
+              <div className="absolute top-12 right-0 z-40 w-[min(20rem,calc(100vw-2rem))] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-lg">
                 <div className="flex items-center justify-between border-b border-slate-100 px-3.5 py-2.5">
                   <div className="flex items-center gap-2">
                     <span className="text-xs font-bold text-slate-900">Notifikasi</span>
@@ -1151,7 +1151,13 @@ export function DashboardView({
         ) : (
           <>
             {/* 1. EXECUTIVE 4-COLUMN KPI STRIP */}
-            <section className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            <section
+              className={
+                isDesktopWeb
+                  ? 'grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4'
+                  : 'grid grid-cols-1 gap-3'
+              }
+            >
               {/* KPI 1: Kuota & Keterisian */}
               <div className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-4">
                 <div>
@@ -1186,9 +1192,9 @@ export function DashboardView({
 
                 <div className="mt-3 space-y-1 border-t border-slate-100 pt-2.5 text-xs">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-slate-500">Kekurangan Kuota</span>
+                    <span className="min-w-0 truncate text-slate-500">Kekurangan Kuota</span>
                     <span
-                      className={`font-semibold tabular-nums ${
+                      className={`shrink-0 text-right font-semibold tabular-nums whitespace-nowrap ${
                         executiveMetrics.totalShortage > 0 || executiveMetrics.totalEmptySlots > 0
                           ? 'text-amber-700'
                           : 'text-teal-700'
@@ -1198,7 +1204,7 @@ export function DashboardView({
                         ? `-${executiveMetrics.totalShortage} KPM`
                         : 'Kuota penuh'}
                       {executiveMetrics.totalEmptySlots > 0
-                        ? ` · ${executiveMetrics.totalEmptySlots} slot kosong`
+                        ? ` · ${executiveMetrics.totalEmptySlots} slot`
                         : ''}
                     </span>
                   </div>
@@ -1262,9 +1268,9 @@ export function DashboardView({
 
                 <div className="mt-3 space-y-1 border-t border-slate-100 pt-2.5 text-xs">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-slate-500">Proposal Belum Selesai</span>
+                    <span className="min-w-0 truncate text-slate-500">Proposal Belum Selesai</span>
                     <span
-                      className={`font-semibold tabular-nums ${
+                      className={`shrink-0 text-right font-semibold tabular-nums whitespace-nowrap ${
                         executiveMetrics.proposalsBelumSelesaiBagi > 0
                           ? 'text-rose-700'
                           : 'text-teal-700'
@@ -1324,14 +1330,14 @@ export function DashboardView({
 
                 <div className="mt-3 space-y-1 border-t border-slate-100 pt-2.5 text-xs">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-slate-500">Kurang Berkas KPM</span>
-                    <span className="font-semibold text-slate-800 tabular-nums">
+                    <span className="min-w-0 truncate text-slate-500">Kurang Berkas KPM</span>
+                    <span className="shrink-0 text-right font-semibold text-slate-800 tabular-nums whitespace-nowrap">
                       {executiveMetrics.missingKtpCount} KTP · {executiveMetrics.missingKkCount} KK
                     </span>
                   </div>
                   <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 tabular-nums">
-                    <span>Album Intermezzo F4</span>
-                    <strong className="text-slate-800">
+                    <span className="min-w-0 truncate">Album Intermezzo F4</span>
+                    <strong className="shrink-0 text-right text-slate-800 whitespace-nowrap">
                       {executiveMetrics.proposalsWithIntermezzo}/{filteredProposals.length} proposal
                     </strong>
                   </div>
@@ -1375,8 +1381,8 @@ export function DashboardView({
 
                 <div className="mt-3 space-y-1 border-t border-slate-100 pt-2.5 text-xs">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-slate-500">Desil 5 / Lainnya</span>
-                    <span className="font-semibold text-slate-800 tabular-nums">
+                    <span className="min-w-0 truncate text-slate-500">Desil 5 / Lainnya</span>
+                    <span className="shrink-0 text-right font-semibold text-slate-800 tabular-nums whitespace-nowrap">
                       {dtsenStats.reviewCount} D5 ·{' '}
                       {dtsenStats.highCount + dtsenStats.notFoundCount + dtsenStats.unassignedCount}{' '}
                       lain
@@ -1423,7 +1429,11 @@ export function DashboardView({
                   </p>
                 </div>
 
-                <div className="flex shrink-0 items-center gap-2">
+                <div
+                  className={`flex shrink-0 items-center gap-2 ${
+                    !isDesktopWeb ? 'w-full justify-between pt-0.5' : ''
+                  }`}
+                >
                   {onOpenAddProposal && (
                     <button
                       type="button"
@@ -1450,7 +1460,11 @@ export function DashboardView({
 
               {/* Filter Tabs + Quick Search */}
               <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-100 bg-slate-50/70 px-4 py-2.5">
-                <div className="flex max-w-full items-center gap-1 overflow-x-auto rounded-lg bg-slate-200/70 p-0.5">
+                <div
+                  className={`no-scrollbar flex max-w-full items-center gap-1 overflow-x-auto rounded-lg bg-slate-200/70 p-0.5 ${
+                    !isDesktopWeb ? 'w-full' : ''
+                  }`}
+                >
                   {matrixFilterTabs.map((tab) => {
                     const active = matrixFilter === tab.key;
                     return (
@@ -1484,7 +1498,7 @@ export function DashboardView({
                   })}
                 </div>
 
-                <div className="relative w-full sm:w-56">
+                <div className={isDesktopWeb ? 'relative w-full sm:w-56' : 'relative w-full'}>
                   <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
                   <input
                     type="text"
@@ -1533,8 +1547,9 @@ export function DashboardView({
                 </div>
               ) : (
                 <>
-                  {/* Desktop Compact Data Grid */}
-                  <div className="hidden overflow-x-auto md:block">
+                  {/* Desktop Compact Data Grid (Desktop Web only) */}
+                  {isDesktopWeb ? (
+                  <div className="overflow-x-auto">
                     <table className="w-full border-collapse text-left text-xs">
                       <thead>
                         <tr className="border-b border-slate-200 bg-slate-50/60 text-[11px] font-semibold text-slate-500">
@@ -1685,9 +1700,9 @@ export function DashboardView({
                       </tbody>
                     </table>
                   </div>
-
-                  {/* Mobile Dense Scannable List */}
-                  <div className="divide-y divide-slate-100 md:hidden">
+                  ) : (
+                  /* Mobile / Native APK Dense Scannable List */
+                  <div className="divide-y divide-slate-100">
                     {visibleMatrixRows.map((row) => {
                       const prop = row.proposal;
                       const summaryDeficits: string[] = [];
@@ -1783,6 +1798,7 @@ export function DashboardView({
                       );
                     })}
                   </div>
+                  )}
 
                   {filteredMatrixRows.length > 10 && !matrixSearch.trim() && (
                     <div className="border-t border-slate-100 bg-slate-50/60 px-4 py-2 text-center">
@@ -1802,9 +1818,15 @@ export function DashboardView({
             </section>
 
             {/* 3. LOWER 2-COLUMN OPERATIONAL GRID */}
-            <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
+            <div
+              className={
+                isDesktopWeb
+                  ? 'grid grid-cols-1 items-start gap-4 lg:grid-cols-12'
+                  : 'grid grid-cols-1 items-start gap-4'
+              }
+            >
               {/* LEFT COLUMN: Perlu Tindakan Cepat + Jadwal Terdekat */}
-              <div className="space-y-4 lg:col-span-7">
+              <div className={isDesktopWeb ? 'space-y-4 lg:col-span-7' : 'space-y-4'}>
                 {/* Perlu Tindakan Cepat */}
                 <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
                   <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
@@ -1894,7 +1916,7 @@ export function DashboardView({
                               urutan BAST terpenuhi
                             </p>
                           </div>
-                          <span className="text-xs font-bold text-amber-700 tabular-nums">
+                          <span className="shrink-0 whitespace-nowrap text-xs font-bold text-amber-700 tabular-nums">
                             {executiveMetrics.totalEmptySlots} slot
                           </span>
                           <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" />
@@ -1918,7 +1940,7 @@ export function DashboardView({
                               Lengkapi penetapan paket bantuan penerima
                             </p>
                           </div>
-                          <span className="text-xs font-bold text-amber-700 tabular-nums">
+                          <span className="shrink-0 whitespace-nowrap text-xs font-bold text-amber-700 tabular-nums">
                             {missingItemCount}
                           </span>
                           <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" />
@@ -1949,7 +1971,7 @@ export function DashboardView({
                               kuota
                             </p>
                           </div>
-                          <span className="text-xs font-bold text-slate-800 tabular-nums">
+                          <span className="shrink-0 whitespace-nowrap text-xs font-bold text-slate-800 tabular-nums">
                             {incompleteQuotaProposals.length} proposal
                           </span>
                           <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" />
@@ -1967,13 +1989,13 @@ export function DashboardView({
                           </div>
                           <div className="min-w-0 flex-1">
                             <p className="truncate text-xs font-semibold text-slate-900">
-                              Proposal Belum Diantar ke Dinas
+                              Berkas Belum Diserahkan ke Dinas
                             </p>
                             <p className="truncate text-[11px] text-slate-500">
-                              Perbarui ceklis pengantaran berkas fisik proposal
+                              Perbarui ceklis kelengkapan berkas penyerahan bantuan
                             </p>
                           </div>
-                          <span className="text-xs font-bold text-slate-800 tabular-nums">
+                          <span className="shrink-0 whitespace-nowrap text-xs font-bold text-slate-800 tabular-nums">
                             {executiveMetrics.pendingDinasCount}
                           </span>
                           <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" />
@@ -2010,7 +2032,7 @@ export function DashboardView({
                                 : 'Agenda operasional dalam 3 hari ke depan'}
                             </p>
                           </div>
-                          <span className="text-xs font-bold text-teal-700 tabular-nums">
+                          <span className="shrink-0 whitespace-nowrap text-xs font-bold text-teal-700 tabular-nums">
                             {urgentSchedules.length}
                           </span>
                           <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" />

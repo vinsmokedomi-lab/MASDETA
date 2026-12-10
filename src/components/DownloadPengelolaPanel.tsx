@@ -21,6 +21,7 @@ import {
   WilayahKabKota,
 } from '../types/kpm';
 import { FilterSelect, SegmentedTabs } from './FormControls';
+import { useIsDesktopWeb } from '../utils/platform';
 import { DEFAULT_PDF_COLUMN_KEYS } from '../utils/pdfFormatHelpers';
 import { exportKpmTableToPdf } from '../utils/pdfExporter';
 import { exportKpmTableToXlsx } from '../utils/xlsxExporter';
@@ -52,6 +53,7 @@ export function DownloadPengelolaPanel({
   proposalSlotMap = {},
   pengelolaBookings = [],
 }: DownloadPengelolaPanelProps) {
+  const isDesktopWeb = useIsDesktopWeb();
   const [subTab, setSubTab] = useState<'kpm' | 'booking'>('kpm');
 
   // --- KPM per Pengelola state ---
@@ -295,9 +297,10 @@ export function DownloadPengelolaPanel({
 
   return (
     <div className="space-y-5">
-      <div className="max-w-lg">
+      <div className={isDesktopWeb ? 'max-w-lg' : 'w-full'}>
         <SegmentedTabs
           value={subTab}
+          stacked={!isDesktopWeb}
           onChange={setSubTab}
           tabs={[
             { key: 'kpm', label: 'Data KPM per Pengelola' },
@@ -307,10 +310,18 @@ export function DownloadPengelolaPanel({
       </div>
 
       {subTab === 'kpm' ? (
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start">
+        <div
+          className={`grid grid-cols-1 gap-5 ${
+            isDesktopWeb ? 'lg:grid-cols-12 lg:items-start lg:gap-6' : ''
+          }`}
+        >
           {/* Kolom Kiri: Pengaturan Filter */}
-          <div className="divide-y divide-slate-100 rounded-2xl border border-slate-200 bg-white lg:col-span-7">
-            <div className="space-y-4 p-5">
+          <div
+            className={`divide-y divide-slate-100 rounded-2xl border border-slate-200 bg-white ${
+              isDesktopWeb ? 'lg:col-span-7' : ''
+            }`}
+          >
+            <div className="space-y-4 p-4 md:p-5">
               <div>
                 <h2 className="text-sm font-bold text-slate-900">Cakupan Pengelola</h2>
                 <p className="mt-0.5 text-xs text-slate-500">
@@ -318,7 +329,7 @@ export function DownloadPengelolaPanel({
                 </p>
               </div>
 
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <div className={`grid grid-cols-1 gap-2 ${isDesktopWeb ? 'sm:grid-cols-2' : ''}`}>
                 <button
                   type="button"
                   onClick={() => {
@@ -362,7 +373,7 @@ export function DownloadPengelolaPanel({
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className={`grid grid-cols-1 gap-3 ${isDesktopWeb ? 'sm:grid-cols-2' : ''}`}>
                 <div>
                   <label className="mb-1.5 block text-xs font-semibold text-slate-700">
                     Status KPM
@@ -406,7 +417,7 @@ export function DownloadPengelolaPanel({
             </div>
 
             {scopeMode === 'single' && (
-              <div className="space-y-3 p-5">
+              <div className="space-y-3 p-4 md:p-5">
                 <div className="flex items-center justify-between gap-2">
                   <label className="text-xs font-bold text-slate-900">
                     Pilih Pengelola Lapangan
@@ -484,7 +495,11 @@ export function DownloadPengelolaPanel({
           </div>
 
           {/* Kolom Kanan: Ringkasan & Tombol Unduh */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4 lg:col-span-5 lg:sticky lg:top-24">
+          <div
+            className={`space-y-4 rounded-2xl border border-slate-200 bg-white p-4 md:p-5 ${
+              isDesktopWeb ? 'lg:sticky lg:top-24 lg:col-span-5' : ''
+            }`}
+          >
             <div>
               <p className="text-[11px] font-semibold uppercase tracking-wider text-teal-700">
                 Ringkasan Unduhan
@@ -558,13 +573,21 @@ export function DownloadPengelolaPanel({
           </div>
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start">
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4 lg:col-span-7">
+        <div
+          className={`grid grid-cols-1 gap-5 ${
+            isDesktopWeb ? 'lg:grid-cols-12 lg:items-start lg:gap-6' : ''
+          }`}
+        >
+          <div
+            className={`space-y-4 rounded-2xl border border-slate-200 bg-white p-4 md:p-5 ${
+              isDesktopWeb ? 'lg:col-span-7' : ''
+            }`}
+          >
             <div className="flex items-start gap-3">
               <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-teal-50 text-teal-700">
                 <CalendarClock className="h-4.5 w-4.5" />
               </div>
-              <div>
+              <div className="min-w-0">
                 <h2 className="text-sm font-bold text-slate-900">
                   Filter Daftar Booking Pengelola
                 </h2>
@@ -574,7 +597,7 @@ export function DownloadPengelolaPanel({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className={`grid grid-cols-1 gap-3 ${isDesktopWeb ? 'sm:grid-cols-2' : ''}`}>
               <div>
                 <label className="mb-1.5 block text-xs font-semibold text-slate-700">
                   Tahun Target
@@ -611,7 +634,11 @@ export function DownloadPengelolaPanel({
             </div>
           </div>
 
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4 lg:col-span-5">
+          <div
+            className={`space-y-4 rounded-2xl border border-slate-200 bg-white p-4 md:p-5 ${
+              isDesktopWeb ? 'lg:col-span-5' : ''
+            }`}
+          >
             <div>
               <p className="text-[11px] font-semibold uppercase tracking-wider text-teal-700">
                 Ringkasan Booking

@@ -24,6 +24,7 @@ import {
   removeDocumentFromDrive,
   uploadImageDocumentToDrive,
 } from '../utils/imageProcessor';
+import { saveCameraFileToDeviceGallery } from '../utils/photoUploadManager';
 import { useOfflineStatus } from '../contexts/OfflineContext';
 import { DriveImage } from './DriveImage';
 
@@ -282,7 +283,10 @@ export function ProposalIntermezzoAlbumEditor({
     });
   };
 
-  const handleUploadFiles = async (fileList: FileList | File[] | null) => {
+  const handleUploadFiles = async (
+    fileList: FileList | File[] | null,
+    source: 'camera' | 'file' = 'file'
+  ) => {
     if (!fileList || effectiveDisabled || isBusy) return;
     const files = Array.from(fileList).filter((f) => f && f.size > 0);
     if (files.length === 0) return;
@@ -306,6 +310,13 @@ export function ProposalIntermezzoAlbumEditor({
     try {
       for (let i = 0; i < filesToUpload.length; i += 1) {
         const file = filesToUpload[i];
+        if (source === 'camera') {
+          void saveCameraFileToDeviceGallery({
+            file,
+            kpmName: 'Laporan',
+            slotLabel: activeMeta.shortLabel,
+          });
+        }
         setUploadingLabel(
           `Mengunggah foto ${i + 1} dari ${filesToUpload.length} ke Google Drive...`
         );
@@ -341,7 +352,12 @@ export function ProposalIntermezzoAlbumEditor({
   };
 
   const handleFileInputChange = (e: ChangeEvent<HTMLInputElement>) => {
-    void handleUploadFiles(e.target.files);
+    void handleUploadFiles(e.target.files, 'file');
+    e.target.value = '';
+  };
+
+  const handleCameraInputChange = (e: ChangeEvent<HTMLInputElement>) => {
+    void handleUploadFiles(e.target.files, 'camera');
     e.target.value = '';
   };
 
@@ -508,7 +524,7 @@ export function ProposalIntermezzoAlbumEditor({
         type="file"
         accept="image/*"
         capture="environment"
-        onChange={handleFileInputChange}
+        onChange={handleCameraInputChange}
         className="hidden"
       />
 

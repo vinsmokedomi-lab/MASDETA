@@ -1160,7 +1160,7 @@ export function SubItemRecapView({
                     sourceRecords: scopedRecords,
                   })
                 }
-                className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl bg-teal-700 px-3 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-teal-800 disabled:opacity-60"
+                className="inline-flex min-h-[42px] min-w-0 items-center justify-center gap-1.5 overflow-hidden rounded-xl bg-teal-700 px-2.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-teal-800 disabled:opacity-60"
               >
                 {exportingKpmPdf ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
@@ -1173,7 +1173,7 @@ export function SubItemRecapView({
                 type="button"
                 disabled={exportingPdf || scopedRecords.length === 0}
                 onClick={() => setPendingPdfDownload({ kind: 'item_recap' })}
-                className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-800 shadow-xs transition-colors hover:bg-slate-50 disabled:opacity-60"
+                className="inline-flex min-h-[42px] min-w-0 items-center justify-center gap-1.5 overflow-hidden rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-800 shadow-xs transition-colors hover:bg-slate-50 disabled:opacity-60"
               >
                 {exportingPdf ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0 text-teal-700" />
@@ -1186,7 +1186,7 @@ export function SubItemRecapView({
                 type="button"
                 disabled={exportingCatNomorPdf || scopedRecords.length === 0}
                 onClick={() => setIsCatNomorModalOpen(true)}
-                className="col-span-2 inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-teal-200 bg-teal-50/80 px-3 text-xs font-semibold text-teal-800 shadow-xs transition-colors hover:bg-teal-100/70 disabled:opacity-60"
+                className="col-span-2 inline-flex min-h-[42px] min-w-0 items-center justify-center gap-1.5 overflow-hidden rounded-xl border border-teal-200 bg-teal-50/80 px-3 text-xs font-semibold text-teal-800 shadow-xs transition-colors hover:bg-teal-100/70 disabled:opacity-60"
               >
                 {exportingCatNomorPdf ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0 text-teal-700" />

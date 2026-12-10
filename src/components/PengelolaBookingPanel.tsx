@@ -31,6 +31,7 @@ import {
   exportPengelolaBookingsToPdf,
   exportPengelolaBookingsToXlsx,
 } from '../utils/bookingExporter';
+import { useIsDesktopWeb } from '../utils/platform';
 
 interface PengelolaBookingPrefill {
   pengelolaId?: string;
@@ -110,6 +111,7 @@ export function PengelolaBookingPanel({
   onConsumePrefill,
   onSaveBookings,
 }: PengelolaBookingPanelProps) {
+  const isDesktopWeb = useIsDesktopWeb();
   const defaultNextYear = useMemo(() => getDefaultNextYear(), []);
 
   const [query, setQuery] = useState('');
@@ -543,43 +545,51 @@ export function PengelolaBookingPanel({
   return (
     <div className="space-y-4">
       {/* Summary Strip — flat, unboxed metrics with hairline dividers */}
-      <div className="grid grid-cols-2 divide-y divide-slate-100 rounded-2xl border border-slate-200 bg-white sm:grid-cols-4 sm:divide-x sm:divide-y-0">
-        <div className="px-4 py-3">
-          <p className="text-[11px] font-medium text-slate-500">Booking Aktif</p>
+      <div
+        className={`grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-slate-200 bg-slate-100 ${
+          isDesktopWeb ? 'sm:grid-cols-4' : ''
+        }`}
+      >
+        <div className="min-w-0 bg-white px-3.5 py-2.5 md:px-4 md:py-3">
+          <p className="truncate text-[11px] font-medium text-slate-500">Booking Aktif</p>
           <p className="mt-0.5 text-xl font-bold text-slate-900 tabular-nums">
             {summaryStats.activeCount}
           </p>
           {summaryStats.priorityCount > 0 && (
-            <p className="text-[11px] font-medium text-amber-700 tabular-nums">
+            <p className="truncate text-[11px] font-medium text-amber-700 tabular-nums">
               {summaryStats.priorityCount} prioritas
             </p>
           )}
         </div>
-        <div className="px-4 py-3">
-          <p className="text-[11px] font-medium text-slate-500">Estimasi Total KPM</p>
+        <div className="min-w-0 bg-white px-3.5 py-2.5 md:px-4 md:py-3">
+          <p className="truncate text-[11px] font-medium text-slate-500">Estimasi KPM</p>
           <p className="mt-0.5 text-xl font-bold text-teal-700 tabular-nums">
             {summaryStats.totalEstKpm}
           </p>
-          <p className="text-[11px] text-slate-500">Kuota dipesan</p>
+          <p className="truncate text-[11px] text-slate-500">Kuota dipesan</p>
         </div>
-        <div className="px-4 py-3">
-          <p className="text-[11px] font-medium text-slate-500">Rencana Proposal</p>
+        <div className="min-w-0 bg-white px-3.5 py-2.5 md:px-4 md:py-3">
+          <p className="truncate text-[11px] font-medium text-slate-500">Rencana Proposal</p>
           <p className="mt-0.5 text-xl font-bold text-slate-900 tabular-nums">
             {summaryStats.proposalGroupCount}
           </p>
-          <p className="text-[11px] text-slate-500">Target tahap</p>
+          <p className="truncate text-[11px] text-slate-500">Target tahap</p>
         </div>
-        <div className="px-4 py-3">
-          <p className="text-[11px] font-medium text-slate-500">Sudah Masuk Proposal</p>
+        <div className="min-w-0 bg-white px-3.5 py-2.5 md:px-4 md:py-3">
+          <p className="truncate text-[11px] font-medium text-slate-500">Masuk Proposal</p>
           <p className="mt-0.5 text-xl font-bold text-emerald-700 tabular-nums">
             {summaryStats.assignedCount}
           </p>
-          <p className="text-[11px] text-slate-500">Terealisasi</p>
+          <p className="truncate text-[11px] text-slate-500">Terealisasi</p>
         </div>
       </div>
 
       {/* Action & Filter Toolbar */}
-      <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
+      <div
+        className={`flex flex-col gap-2.5 ${
+          isDesktopWeb ? 'lg:flex-row lg:items-center lg:justify-between' : ''
+        }`}
+      >
         <div className="flex flex-wrap items-center gap-2">
           {canAdd && (
             <button
@@ -622,57 +632,113 @@ export function PengelolaBookingPanel({
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative min-w-[200px] flex-1 lg:w-60 lg:flex-none">
-            <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
-            <input
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Cari pengelola, gang, proposal..."
-              className="min-h-[42px] w-full rounded-xl border border-slate-200 bg-white pr-3 pl-9 text-xs text-slate-900 placeholder:text-slate-400 focus:border-teal-700 focus:outline-none"
-            />
+        {isDesktopWeb ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative min-w-[200px] flex-1 lg:w-60 lg:flex-none">
+              <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Cari pengelola, gang, proposal..."
+                className="min-h-[42px] w-full rounded-xl border border-slate-200 bg-white pr-3 pl-9 text-xs text-slate-900 placeholder:text-slate-400 focus:border-teal-700 focus:outline-none"
+              />
+            </div>
+
+            <FilterSelect
+              ariaLabel="Filter tahun target booking"
+              value={yearFilter}
+              onChange={setYearFilter}
+              className="w-[122px] shrink-0"
+            >
+              <option value="all">Semua Tahun</option>
+              {yearOptions.map((yr) => (
+                <option key={yr} value={yr}>
+                  Tahun {yr}
+                </option>
+              ))}
+            </FilterSelect>
+
+            <FilterSelect
+              ariaLabel="Filter status booking"
+              value={statusFilter}
+              onChange={(v) => setStatusFilter(v as 'all' | PengelolaBookingStatus)}
+              className="w-[144px] shrink-0"
+            >
+              <option value="all">Semua Status</option>
+              <option value="booked">Dibooking</option>
+              <option value="assigned">Masuk Proposal</option>
+              <option value="cancelled">Batal</option>
+            </FilterSelect>
+
+            <button
+              type="button"
+              onClick={() => setGroupByProposal((prev) => !prev)}
+              className={`inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold whitespace-nowrap transition-colors ${
+                groupByProposal
+                  ? 'border-teal-700 bg-teal-50 text-teal-800'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <FolderKanban className="h-3.5 w-3.5" />
+              <span>Per Proposal</span>
+            </button>
           </div>
+        ) : (
+          <div className="space-y-2">
+            <div className="relative">
+              <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Cari pengelola, gang, proposal..."
+                className="min-h-[40px] w-full rounded-xl border border-slate-200 bg-white pr-3 pl-9 text-xs text-slate-900 placeholder:text-slate-400 focus:border-teal-700 focus:outline-none"
+              />
+            </div>
 
-          <FilterSelect
-            ariaLabel="Filter tahun target booking"
-            value={yearFilter}
-            onChange={setYearFilter}
-            className="w-[122px] shrink-0"
-          >
-            <option value="all">Semua Tahun</option>
-            {yearOptions.map((yr) => (
-              <option key={yr} value={yr}>
-                Tahun {yr}
-              </option>
-            ))}
-          </FilterSelect>
+            <div className="grid grid-cols-2 gap-2">
+              <FilterSelect
+                ariaLabel="Filter tahun target booking"
+                value={yearFilter}
+                onChange={setYearFilter}
+                className="w-full"
+              >
+                <option value="all">Semua Tahun</option>
+                {yearOptions.map((yr) => (
+                  <option key={yr} value={yr}>
+                    Tahun {yr}
+                  </option>
+                ))}
+              </FilterSelect>
 
-          <FilterSelect
-            ariaLabel="Filter status booking"
-            value={statusFilter}
-            onChange={(v) => setStatusFilter(v as 'all' | PengelolaBookingStatus)}
-            className="w-[144px] shrink-0"
-          >
-            <option value="all">Semua Status</option>
-            <option value="booked">Dibooking</option>
-            <option value="assigned">Masuk Proposal</option>
-            <option value="cancelled">Batal</option>
-          </FilterSelect>
+              <FilterSelect
+                ariaLabel="Filter status booking"
+                value={statusFilter}
+                onChange={(v) => setStatusFilter(v as 'all' | PengelolaBookingStatus)}
+                className="w-full"
+              >
+                <option value="all">Semua Status</option>
+                <option value="booked">Dibooking</option>
+                <option value="assigned">Masuk Proposal</option>
+                <option value="cancelled">Batal</option>
+              </FilterSelect>
+            </div>
 
-          <button
-            type="button"
-            onClick={() => setGroupByProposal((prev) => !prev)}
-            className={`inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold whitespace-nowrap transition-colors ${
-              groupByProposal
-                ? 'border-teal-700 bg-teal-50 text-teal-800'
-                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-            }`}
-          >
-            <FolderKanban className="h-3.5 w-3.5" />
-            <span>Per Proposal</span>
-          </button>
-        </div>
+            <button
+              type="button"
+              onClick={() => setGroupByProposal((prev) => !prev)}
+              className={`inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-semibold whitespace-nowrap transition-colors ${
+                groupByProposal
+                  ? 'border-teal-700 bg-teal-50 text-teal-800'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <FolderKanban className="h-3.5 w-3.5 shrink-0" />
+              <span>Kelompokkan Per Proposal</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {toastMsg && (

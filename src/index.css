@@ -11,6 +11,17 @@
     overscroll-behavior-x: none;
     overscroll-behavior-y: contain;
     touch-action: pan-x pan-y;
+    overflow-x: clip;
+    max-width: 100%;
+  }
+
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
   }
 
   [data-allow-pinch-zoom='true'] {

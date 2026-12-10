@@ -402,40 +402,44 @@ export function ProposalListView({
       >
 
         {/* Clean Summary Strip */}
-        <section className="grid grid-cols-2 divide-y divide-slate-100 overflow-hidden rounded-2xl border border-slate-200 bg-white md:grid-cols-4 md:divide-x md:divide-y-0">
-          <div className="px-4 py-3">
-            <p className="text-[11px] font-medium text-slate-500">Total Proposal</p>
-            <p className="mt-0.5 text-lg font-bold text-slate-900 tabular-nums">
+        <section
+          className={`grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-slate-200 bg-slate-100 ${
+            !isNativeApp ? 'md:grid-cols-4' : ''
+          }`}
+        >
+          <div className="min-w-0 bg-white px-3.5 py-2.5 md:px-4 md:py-3">
+            <p className="truncate text-[11px] font-medium text-slate-500">Total Proposal</p>
+            <p className="mt-0.5 truncate text-base font-bold text-slate-900 tabular-nums md:text-lg">
               {summaryStats.totalProposals}
-              <span className="ml-1.5 text-xs font-medium text-slate-500">
+              <span className="ml-1 text-[11px] font-medium text-slate-500 md:text-xs">
                 ({groupedByKecamatan.length} Kec.)
               </span>
             </p>
           </div>
-          <div className="px-4 py-3">
-            <p className="text-[11px] font-medium text-slate-500">Total KPM Terisi</p>
-            <p className="mt-0.5 text-lg font-bold text-teal-700 tabular-nums">
+          <div className="min-w-0 bg-white px-3.5 py-2.5 md:px-4 md:py-3">
+            <p className="truncate text-[11px] font-medium text-slate-500">Total KPM Terisi</p>
+            <p className="mt-0.5 truncate text-base font-bold text-teal-700 tabular-nums md:text-lg">
               {summaryStats.totalKpm}{' '}
-              <span className="text-xs font-medium text-slate-500">
+              <span className="text-[11px] font-medium text-slate-500 md:text-xs">
                 / {summaryStats.totalQuota}
               </span>
             </p>
           </div>
-          <div className="px-4 py-3">
-            <p className="text-[11px] font-medium text-slate-500">Pengantaran ke Dinas</p>
-            <p className="mt-0.5 text-sm font-bold text-slate-900 tabular-nums">
+          <div className="min-w-0 bg-white px-3.5 py-2.5 md:px-4 md:py-3">
+            <p className="truncate text-[11px] font-medium text-slate-500">Status ke Dinas</p>
+            <p className="mt-0.5 truncate text-xs font-bold text-slate-900 tabular-nums md:text-sm">
               <span className="text-teal-700">{summaryStats.sentDinas} Sudah</span>
-              <span className="mx-1.5 text-slate-300">·</span>
+              <span className="mx-1 text-slate-300">·</span>
               <span className="text-amber-700">{summaryStats.unsentDinas} Belum</span>
             </p>
           </div>
-          <div className="px-4 py-3">
-            <p className="text-[11px] font-medium text-slate-500">Foto Penerima · Kunci</p>
-            <p className="mt-0.5 text-sm font-bold text-slate-900 tabular-nums">
+          <div className="min-w-0 bg-white px-3.5 py-2.5 md:px-4 md:py-3">
+            <p className="truncate text-[11px] font-medium text-slate-500">Foto · Kunci</p>
+            <p className="mt-0.5 truncate text-xs font-bold text-slate-900 tabular-nums md:text-sm">
               <span>{summaryStats.totalPenerimaPhoto} Foto</span>
-              <span className="mx-1.5 text-slate-300">·</span>
+              <span className="mx-1 text-slate-300">·</span>
               <span className={summaryStats.lockedCount > 0 ? 'text-rose-600' : 'text-slate-600'}>
-                {summaryStats.lockedCount} Terkunci
+                {summaryStats.lockedCount} Kunci
               </span>
             </p>
           </div>
@@ -443,56 +447,114 @@ export function ProposalListView({
 
         {/* Filter Toolbar */}
         <div className="space-y-2.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative min-w-[200px] flex-1">
-              <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
-              <input
-                type="search"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Cari proposal, kelurahan, atau kecamatan..."
-                className="min-h-[42px] w-full rounded-xl border border-slate-200 bg-white pr-9 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
-              />
-              {query && (
-                <button
-                  type="button"
-                  onClick={() => setQuery('')}
-                  aria-label="Hapus pencarian"
-                  className="absolute top-1/2 right-2.5 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+          {isNativeApp ? (
+            <div className="space-y-2">
+              <div className="relative w-full">
+                <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="search"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Cari proposal, kelurahan, atau kecamatan..."
+                  className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-white pr-9 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                />
+                {query && (
+                  <button
+                    type="button"
+                    onClick={() => setQuery('')}
+                    aria-label="Hapus pencarian"
+                    className="absolute top-1/2 right-2.5 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-[minmax(0,1fr)_96px] gap-2">
+                <FilterSelect
+                  ariaLabel="Filter status antar ke Dinas"
+                  value={dinasFilter}
+                  onChange={(val) => setDinasFilter(val as 'all' | 'sent' | 'unsent')}
+                  className="w-full"
                 >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              )}
+                  <option value="all">Semua Dinas</option>
+                  <option value="unsent">Belum ke Dinas</option>
+                  <option value="sent">Sudah ke Dinas</option>
+                </FilterSelect>
+
+                <FilterSelect
+                  ariaLabel="Filter tahun proposal"
+                  value={selectedYear}
+                  onChange={onChangeYear}
+                  className="w-full"
+                >
+                  {yearOptions.map((y) => (
+                    <option key={y} value={y}>
+                      {y}
+                    </option>
+                  ))}
+                  <option value="all">Semua</option>
+                </FilterSelect>
+              </div>
             </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative min-w-[200px] flex-1">
+                <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="search"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Cari proposal, kelurahan, atau kecamatan..."
+                  className="min-h-[42px] w-full rounded-xl border border-slate-200 bg-white pr-9 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                />
+                {query && (
+                  <button
+                    type="button"
+                    onClick={() => setQuery('')}
+                    aria-label="Hapus pencarian"
+                    className="absolute top-1/2 right-2.5 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
 
-            <FilterSelect
-              ariaLabel="Filter status antar ke Dinas"
-              value={dinasFilter}
-              onChange={(val) => setDinasFilter(val as 'all' | 'sent' | 'unsent')}
-              className="w-[155px] shrink-0"
-            >
-              <option value="all">Semua Dinas</option>
-              <option value="unsent">Belum ke Dinas</option>
-              <option value="sent">Sudah ke Dinas</option>
-            </FilterSelect>
+              <FilterSelect
+                ariaLabel="Filter status antar ke Dinas"
+                value={dinasFilter}
+                onChange={(val) => setDinasFilter(val as 'all' | 'sent' | 'unsent')}
+                className="w-[155px] shrink-0"
+              >
+                <option value="all">Semua Dinas</option>
+                <option value="unsent">Belum ke Dinas</option>
+                <option value="sent">Sudah ke Dinas</option>
+              </FilterSelect>
 
-            <FilterSelect
-              ariaLabel="Filter tahun proposal"
-              value={selectedYear}
-              onChange={onChangeYear}
-              className="w-[96px] shrink-0"
-            >
-              {yearOptions.map((y) => (
-                <option key={y} value={y}>
-                  {y}
-                </option>
-              ))}
-              <option value="all">Semua</option>
-            </FilterSelect>
-          </div>
+              <FilterSelect
+                ariaLabel="Filter tahun proposal"
+                value={selectedYear}
+                onChange={onChangeYear}
+                className="w-[96px] shrink-0"
+              >
+                {yearOptions.map((y) => (
+                  <option key={y} value={y}>
+                    {y}
+                  </option>
+                ))}
+                <option value="all">Semua</option>
+              </FilterSelect>
+            </div>
+          )}
 
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="min-w-0 flex-1">
+          <div
+            className={
+              isNativeApp
+                ? 'flex flex-col gap-2'
+                : 'flex flex-wrap items-center justify-between gap-2'
+            }
+          >
+            <div className={isNativeApp ? 'w-full' : 'min-w-0 flex-1'}>
               <SegmentedTabs<'all' | ProposalTipe>
                 value={tipeFilter}
                 onChange={setTipeFilter}
@@ -509,7 +571,9 @@ export function ProposalListView({
               <button
                 type="button"
                 onClick={toggleAllKecamatans}
-                className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-600 transition-colors hover:bg-slate-50 whitespace-nowrap"
+                className={`inline-flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-600 transition-colors hover:bg-slate-50 whitespace-nowrap ${
+                  isNativeApp ? 'self-end' : ''
+                }`}
               >
                 <span>{areAllCollapsed ? 'Buka Semua Kec.' : 'Tutup Semua Kec.'}</span>
               </button>
@@ -564,14 +628,18 @@ export function ProposalListView({
                       </div>
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-3 text-xs text-slate-600 tabular-nums">
-                      <span className="font-semibold text-slate-700">
+                    <div className="flex shrink-0 items-center gap-2 text-xs text-slate-600 tabular-nums">
+                      <span className="font-semibold text-slate-700 whitespace-nowrap">
                         {group.proposals.length} Proposal
                       </span>
-                      <span className="hidden text-slate-300 sm:inline">·</span>
-                      <span className="hidden font-medium text-slate-600 sm:inline">
-                        {group.groupKpm}/{group.groupQuota} KPM ({groupPct}%)
-                      </span>
+                      {!isNativeApp && (
+                        <>
+                          <span className="hidden text-slate-300 sm:inline">·</span>
+                          <span className="hidden font-medium text-slate-600 sm:inline">
+                            {group.groupKpm}/{group.groupQuota} KPM ({groupPct}%)
+                          </span>
+                        </>
+                      )}
                       {!isSearching && (
                         <ChevronDown
                           className={`h-4 w-4 text-slate-400 transition-transform ${
@@ -898,7 +966,7 @@ export function ProposalListView({
                               onClose={() => setOpenSwipeId(null)}
                               actions={swipeActions}
                             >
-                              <div className="flex items-center gap-2 px-4 py-3 hover:bg-slate-50 active:bg-slate-100/70">
+                              <div className="flex items-center gap-2 px-3.5 py-3 hover:bg-slate-50 active:bg-slate-100/70">
                                 <button
                                   type="button"
                                   onClick={() => onOpenProposalDetail(prop.id)}
@@ -908,7 +976,7 @@ export function ProposalListView({
                                     <p className="truncate text-sm font-semibold text-slate-900">
                                       {prop.namaProposal}
                                     </p>
-                                    <div className="flex shrink-0 items-center gap-1.5 text-xs tabular-nums">
+                                    <div className="flex shrink-0 items-center gap-1 text-xs tabular-nums whitespace-nowrap">
                                       {isLocked && <Lock className="h-3 w-3 text-rose-600" />}
                                       <span className="font-bold text-slate-900">
                                         {st.kpmCount}/{targetQuota}
@@ -919,7 +987,7 @@ export function ProposalListView({
                                   {/* Alur 3 Tahap: Berkas > Terlaksana > Dinas */}
                                   <div className="mt-1.5 flex flex-wrap items-center gap-1 text-[10px] font-semibold">
                                     <span
-                                      className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 tabular-nums ${
+                                      className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 tabular-nums whitespace-nowrap ${
                                         checklistInfo.isProposalBerkasComplete
                                           ? 'border border-emerald-200 bg-emerald-50 text-emerald-800'
                                           : 'border border-slate-200 bg-slate-100 text-slate-600'
@@ -938,22 +1006,22 @@ export function ProposalListView({
                                     <span className="text-slate-300" aria-hidden="true">›</span>
 
                                     {execStatus?.status === 'terlaksana' ? (
-                                      <span className="inline-flex items-center gap-0.5 rounded bg-emerald-600 px-1.5 py-0.5 text-white">
+                                      <span className="inline-flex items-center gap-0.5 rounded bg-emerald-600 px-1.5 py-0.5 text-white whitespace-nowrap">
                                         <CheckCircle2 className="h-2.5 w-2.5" />
                                         <span>Terlaksana</span>
                                       </span>
                                     ) : execStatus?.status === 'pending' ? (
-                                      <span className="inline-flex items-center gap-0.5 rounded bg-amber-500 px-1.5 py-0.5 text-white">
+                                      <span className="inline-flex items-center gap-0.5 rounded bg-amber-500 px-1.5 py-0.5 text-white whitespace-nowrap">
                                         <Clock className="h-2.5 w-2.5" />
                                         <span>Pending</span>
                                       </span>
                                     ) : execStatus?.status === 'batal' ? (
-                                      <span className="inline-flex items-center gap-0.5 rounded bg-rose-600 px-1.5 py-0.5 text-white">
+                                      <span className="inline-flex items-center gap-0.5 rounded bg-rose-600 px-1.5 py-0.5 text-white whitespace-nowrap">
                                         <XCircle className="h-2.5 w-2.5" />
                                         <span>Batal</span>
                                       </span>
                                     ) : (
-                                      <span className="inline-flex items-center rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-medium text-slate-500">
+                                      <span className="inline-flex items-center rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-medium text-slate-500 whitespace-nowrap">
                                         Belum
                                       </span>
                                     )}
@@ -961,16 +1029,16 @@ export function ProposalListView({
                                     <span className="text-slate-300" aria-hidden="true">›</span>
 
                                     {prop.checklist.dinas ? (
-                                      <span className="inline-flex items-center gap-0.5 rounded bg-teal-700 px-1.5 py-0.5 text-white">
+                                      <span className="inline-flex items-center gap-0.5 rounded bg-teal-700 px-1.5 py-0.5 text-white whitespace-nowrap">
                                         <CheckCircle2 className="h-2.5 w-2.5" />
                                         <span>Dinas</span>
                                       </span>
                                     ) : checklistInfo.canCheckDinas ? (
-                                      <span className="inline-flex items-center rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-sky-800">
+                                      <span className="inline-flex items-center rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-sky-800 whitespace-nowrap">
                                         Siap Dinas
                                       </span>
                                     ) : (
-                                      <span className="inline-flex items-center rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-medium text-slate-500 tabular-nums">
+                                      <span className="inline-flex items-center rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-medium text-slate-500 tabular-nums whitespace-nowrap">
                                         Dinas {checklistInfo.dinasPrereqDoneCount}/
                                         {checklistInfo.dinasPrereqTotalCount}
                                       </span>
@@ -982,7 +1050,7 @@ export function ProposalListView({
                                       {prop.tipe} · {prop.tahun}
                                     </span>
                                     <span
-                                      className={`shrink-0 font-semibold ${
+                                      className={`shrink-0 font-semibold whitespace-nowrap ${
                                         isPhotoComplete
                                           ? 'text-teal-700'
                                           : st.penerimaPhotoCount > 0
@@ -1010,7 +1078,7 @@ export function ProposalListView({
                                   type="button"
                                   onClick={() => onOpenProposalDetail(prop.id)}
                                   aria-label={`Buka ${prop.namaProposal}`}
-                                  className="inline-flex h-8 w-6 shrink-0 items-center justify-center text-slate-400"
+                                  className="inline-flex h-8 w-5 shrink-0 items-center justify-center text-slate-400"
                                 >
                                   <ChevronRight className="h-4 w-4" />
                                 </button>

@@ -30,7 +30,7 @@ export function BottomNavBar({
   return (
     <nav
       aria-label="Navigasi utama"
-      className={`fixed bottom-0 left-1/2 z-30 w-full -translate-x-1/2 border-t border-slate-200 bg-white/95 backdrop-blur-md print:hidden masdeta-no-print ${
+      className={`fixed bottom-0 left-1/2 z-30 w-full -translate-x-1/2 border-t border-slate-200 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md print:hidden masdeta-no-print ${
         !isNativeApp ? 'md:hidden' : 'max-w-md'
       }`}
     >
@@ -156,7 +156,7 @@ export function QuickAddSheet({
       aria-label="Pilih tindakan tambah data"
     >
       <div
-        className={`w-full max-w-md rounded-t-3xl bg-white px-4 pt-3 pb-7 shadow-xl ${
+        className={`w-full max-w-md rounded-t-3xl bg-white px-4 pt-3 pb-[max(1.75rem,env(safe-area-inset-bottom))] shadow-xl ${
           !isNativeApp ? 'md:rounded-3xl md:pb-5' : ''
         }`}
         onClick={(e) => e.stopPropagation()}

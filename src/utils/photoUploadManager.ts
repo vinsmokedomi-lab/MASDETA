@@ -1,4 +1,4 @@
-import { Directory, Filesystem } from '@capacitor/filesystem';
+import { saveImageBytesToNativeGallery } from '../services/nativeGallery';
 import { KpmDocumentFile, SingleDocumentKey } from '../types/kpm';
 import { isNativeAppPlatform } from './platform';
 import {
@@ -810,43 +810,21 @@ async function trySavePhotoToDeviceGallery(
     };
   }
 
-  const headroom = await checkStorageHeadroomForGallery(bytes.byteLength);
-  if (!headroom.ok) {
-    return {
-      savedToGallery: false,
-      galleryStatusNote:
-        headroom.reason ||
-        'Memori HP penuh — tidak disimpan ke galeri, disimpan aman di brankas browser hingga terunggah',
-    };
-  }
-
   if (isNativeAppPlatform()) {
     try {
-      const base64Data = uint8ArrayToBase64(new Uint8Array(bytes));
-      const targets: Array<{ directory: Directory; path: string; label: string }> = [
-        {
-          directory: Directory.ExternalStorage,
-          path: `Pictures/MASDETA/${fileName}`,
-          label: 'Tersimpan di Galeri (Pictures/MASDETA) & brankas aplikasi',
-        },
-        {
-          directory: Directory.Documents,
-          path: `MASDETA/Foto/${fileName}`,
-          label: 'Tersimpan di Dokumen/MASDETA & brankas aplikasi',
-        },
-      ];
-      for (const target of targets) {
-        try {
-          await Filesystem.writeFile({
-            directory: target.directory,
-            path: target.path,
-            data: base64Data,
-            recursive: true,
-          });
-          return { savedToGallery: true, galleryStatusNote: target.label };
-        } catch {
-          // Try next folder or fall back gracefully
-        }
+      const res = await saveImageBytesToNativeGallery({
+        bytes,
+        mimeType,
+        fileName,
+        album: 'MASDETA',
+      });
+      if (res.saved) {
+        return {
+          savedToGallery: true,
+          galleryStatusNote: res.usedMediaStore
+            ? 'Tersimpan otomatis di Galeri HP (Album MASDETA) & brankas aplikasi'
+            : `Tersimpan di ${res.locationLabel} & brankas aplikasi`,
+        };
       }
       return {
         savedToGallery: false,
@@ -860,6 +838,16 @@ async function trySavePhotoToDeviceGallery(
           'Memori perangkat penuh — foto diamankan di brankas aplikasi hingga terunggah',
       };
     }
+  }
+
+  const headroom = await checkStorageHeadroomForGallery(bytes.byteLength);
+  if (!headroom.ok) {
+    return {
+      savedToGallery: false,
+      galleryStatusNote:
+        headroom.reason ||
+        'Memori HP penuh — tidak disimpan ke galeri, disimpan aman di brankas browser hingga terunggah',
+    };
   }
 
   // On iOS Safari / WebKit mobile, automatic <a download> of a blob crashes Safari (WebKitBlobResource 1).
@@ -884,6 +872,34 @@ async function trySavePhotoToDeviceGallery(
       };
 }
 
+export async function saveCameraFileToDeviceGallery(params: {
+  file: File;
+  kpmName?: string;
+  slotLabel?: string;
+}): Promise<{ savedToGallery: boolean; galleryStatusNote: string }> {
+  if (!getAutoSaveGallerySetting()) {
+    return {
+      savedToGallery: false,
+      galleryStatusNote: 'Simpan galeri nonaktif',
+    };
+  }
+  const rawBytes = await blobToArrayBufferSafe(params.file);
+  if (!rawBytes || rawBytes.byteLength === 0) {
+    return {
+      savedToGallery: false,
+      galleryStatusNote: 'Gagal membaca foto kamera untuk disimpan ke galeri',
+    };
+  }
+  const mimeType = inferImageMimeType(params.file);
+  const fileName = buildFriendlyPhotoFileName(
+    params.kpmName || 'Dokumentasi',
+    params.slotLabel || 'Foto',
+    params.file.name,
+    mimeType
+  );
+  return trySavePhotoToDeviceGallery(rawBytes, mimeType, fileName, 'camera');
+}
+
 export async function downloadPendingJobToGallery(jobId: string): Promise<SaveToGalleryResult> {
   // IMPORTANT for iOS Safari: capture live job synchronously BEFORE any await so navigator.share keeps user gesture!
   let job = jobsMap.get(jobId);
@@ -904,18 +920,30 @@ export async function downloadPendingJobToGallery(jobId: string): Promise<SaveTo
 
   if (isNativeAppPlatform()) {
     try {
-      const base64Data = uint8ArrayToBase64(new Uint8Array(job.bytes));
-      await Filesystem.writeFile({
-        directory: Directory.Documents,
-        path: `MASDETA/Foto/${job.fileName}`,
-        data: base64Data,
-        recursive: true,
+      const res = await saveImageBytesToNativeGallery({
+        bytes: job.bytes,
+        mimeType: job.mimeType || 'image/jpeg',
+        fileName: job.fileName,
+        album: 'MASDETA',
       });
-      job.savedToGallery = true;
-      job.galleryStatusNote = 'Tersimpan di Dokumen/MASDETA & brankas aplikasi';
-      await putVaultJobToDb(job);
-      notifyJobsListeners();
-      return { ok: true, note: 'Foto disimpan ke folder MASDETA/Foto.' };
+      if (res.saved) {
+        job.savedToGallery = true;
+        job.galleryStatusNote = res.usedMediaStore
+          ? 'Tersimpan di Galeri HP (Album MASDETA) & brankas aplikasi'
+          : `Tersimpan di ${res.locationLabel} & brankas aplikasi`;
+        await putVaultJobToDb(job);
+        notifyJobsListeners();
+        return {
+          ok: true,
+          note: res.usedMediaStore
+            ? 'Foto tersimpan ke Galeri HP (Album MASDETA).'
+            : `Foto disimpan ke ${res.locationLabel}.`,
+        };
+      }
+      return {
+        ok: false,
+        note: 'Memori/izin perangkat penuh. Foto tetap aman di brankas aplikasi.',
+      };
     } catch {
       return {
         ok: false,
