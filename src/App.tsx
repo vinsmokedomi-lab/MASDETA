@@ -15091,6 +15091,7 @@ export default function App() {
             onSavePengelolaBookings={handleSavePengelolaBookings}
             proposalReportMetaMap={proposalReportMetaMap}
             onSaveProposalReportMeta={handleSaveProposalReportMeta}
+            onUpdateProposalDocuments={handleQuickSyncProposalDocuments}
               />
             </Suspense>
           </KeepAlivePane>

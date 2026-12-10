@@ -36,6 +36,7 @@ import {
   EffectiveProposalExecutionStatus,
   resolveEffectiveProposalExecutionStatus,
 } from '../utils/pdfFormatHelpers';
+import { getProposalChecklistSummary } from '../utils/proposalChecklist';
 import { FilterSelect, SegmentedTabs } from './FormControls';
 import { SwipeAction, SwipeableRow } from './SwipeableRow';
 import { useIsDesktopWeb } from '../utils/platform';
@@ -586,11 +587,11 @@ export function ProposalListView({
                       {/* Desktop High-Density Scannable Directory Table */}
                       {!isNativeApp && (
                         <div className="hidden md:block">
-                          <div className="grid grid-cols-[minmax(0,2.4fr)_130px_210px_175px_136px] items-center gap-3 border-b border-slate-100 bg-slate-50/40 px-4 py-2 text-[11px] font-semibold text-slate-500">
-                            <span>Proposal / Lokasi</span>
+                          <div className="grid grid-cols-[minmax(0,2.8fr)_120px_110px_125px_136px] items-center gap-3 border-b border-slate-100 bg-slate-50/40 px-4 py-2 text-[11px] font-semibold text-slate-500">
+                            <span>Proposal / Lokasi · Alur Status</span>
                             <span>Tipe · Tahun</span>
-                            <span>Kuota KPM</span>
-                            <span>Status Dinas</span>
+                            <span className="text-right">Kuota KPM</span>
+                            <span className="text-right">Foto Penerima</span>
                             <span className="text-right">Aksi</span>
                           </div>
 
@@ -602,12 +603,13 @@ export function ProposalListView({
                               };
                               const isLocked = prop.status === 'locked';
                               const execStatus = executionStatusByProposalId.get(prop.id);
+                              const checklistInfo = getProposalChecklistSummary(
+                                prop.checklist,
+                                prop.documents
+                              );
                               const targetQuota = prop.jumlahKpm ?? 66;
-                              const pctQuota =
-                                targetQuota > 0
-                                  ? Math.min(100, Math.round((st.kpmCount / targetQuota) * 100))
-                                  : 0;
-                              const isFull = st.kpmCount >= targetQuota && targetQuota > 0;
+                              const isPhotoComplete =
+                                st.kpmCount > 0 && st.penerimaPhotoCount >= st.kpmCount;
 
                               return (
                                 <div
@@ -621,15 +623,40 @@ export function ProposalListView({
                                       onOpenProposalDetail(prop.id);
                                     }
                                   }}
-                                  className="group grid cursor-pointer grid-cols-[minmax(0,2.4fr)_130px_210px_175px_136px] items-center gap-3 px-4 py-3 transition-colors hover:bg-teal-50/40 focus:outline-none focus-visible:bg-teal-50/60"
+                                  className="group grid cursor-pointer grid-cols-[minmax(0,2.8fr)_120px_110px_125px_136px] items-center gap-3 px-4 py-3 transition-colors hover:bg-teal-50/40 focus:outline-none focus-visible:bg-teal-50/60"
                                 >
-                                  {/* Col 1: Nama Proposal + Inline Pembagian/Lock/Photo info */}
+                                  {/* Col 1: Nama Proposal + 3-Tahap Alur (Kelengkapan > Terlaksana > Dinas) */}
                                   <div className="min-w-0 pr-2">
-                                    <div className="flex min-w-0 items-center gap-2">
+                                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                                       <p className="truncate text-sm font-semibold text-slate-900 group-hover:text-teal-800">
                                         {prop.namaProposal}
                                       </p>
-                                      {execStatus?.status === 'terlaksana' && (
+
+                                      {/* Tahap 1: Kelengkapan Proposal (Berkas & Cap 6/6) */}
+                                      <span
+                                        className={`inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
+                                          checklistInfo.isProposalBerkasComplete
+                                            ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                            : 'bg-slate-100 text-slate-600 border border-slate-200'
+                                        }`}
+                                        title={`Kelengkapan Berkas Proposal & Cap: ${checklistInfo.autoDoneCount}/${checklistInfo.autoTotalCount}`}
+                                      >
+                                        {checklistInfo.isProposalBerkasComplete && (
+                                          <CheckCircle2 className="h-2.5 w-2.5 text-emerald-600" />
+                                        )}
+                                        <span>
+                                          {checklistInfo.isProposalBerkasComplete
+                                            ? 'Berkas Lengkap'
+                                            : `Berkas ${checklistInfo.autoDoneCount}/${checklistInfo.autoTotalCount}`}
+                                        </span>
+                                      </span>
+
+                                      <span className="text-[10px] text-slate-300" aria-hidden="true">
+                                        ›
+                                      </span>
+
+                                      {/* Tahap 2: Pelaksanaan (Terlaksana / Pending / Batal) */}
+                                      {execStatus?.status === 'terlaksana' ? (
                                         <span
                                           className="inline-flex shrink-0 items-center gap-1 rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow-xs"
                                           title={
@@ -641,8 +668,7 @@ export function ProposalListView({
                                           <CheckCircle2 className="h-2.5 w-2.5" />
                                           <span>Terlaksana</span>
                                         </span>
-                                      )}
-                                      {execStatus?.status === 'pending' && (
+                                      ) : execStatus?.status === 'pending' ? (
                                         <span
                                           className="inline-flex shrink-0 items-center gap-1 rounded bg-amber-500 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow-xs"
                                           title="Status Pelaksanaan: Pending"
@@ -650,8 +676,7 @@ export function ProposalListView({
                                           <Clock className="h-2.5 w-2.5" />
                                           <span>Pending</span>
                                         </span>
-                                      )}
-                                      {execStatus?.status === 'batal' && (
+                                      ) : execStatus?.status === 'batal' ? (
                                         <span
                                           className="inline-flex shrink-0 items-center gap-1 rounded bg-rose-600 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow-xs"
                                           title="Status Pelaksanaan: Batal"
@@ -659,7 +684,47 @@ export function ProposalListView({
                                           <XCircle className="h-2.5 w-2.5" />
                                           <span>Batal</span>
                                         </span>
+                                      ) : (
+                                        <span
+                                          className="inline-flex shrink-0 items-center rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-500"
+                                          title="Belum Terlaksana"
+                                        >
+                                          Belum
+                                        </span>
                                       )}
+
+                                      <span className="text-[10px] text-slate-300" aria-hidden="true">
+                                        ›
+                                      </span>
+
+                                      {/* Tahap 3: Status Dinas */}
+                                      {prop.checklist.dinas ? (
+                                        <span
+                                          className="inline-flex shrink-0 items-center gap-1 rounded bg-teal-700 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow-xs"
+                                          title="Sudah diserahkan ke Dinas"
+                                        >
+                                          <CheckCircle2 className="h-2.5 w-2.5" />
+                                          <span>Dinas</span>
+                                        </span>
+                                      ) : checklistInfo.canCheckDinas ? (
+                                        <span
+                                          className="inline-flex shrink-0 items-center gap-1 rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold text-sky-800"
+                                          title="5 berkas penyaluran sudah lengkap, siap diserahkan ke Dinas"
+                                        >
+                                          <span>Siap Dinas</span>
+                                        </span>
+                                      ) : (
+                                        <span
+                                          className="inline-flex shrink-0 items-center gap-1 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 tabular-nums"
+                                          title={`Penyaluran ${checklistInfo.dinasPrereqDoneCount}/${checklistInfo.dinasPrereqTotalCount} · Belum: ${checklistInfo.dinasMissingLabels.join(', ')}`}
+                                        >
+                                          <span>
+                                            Dinas {checklistInfo.dinasPrereqDoneCount}/
+                                            {checklistInfo.dinasPrereqTotalCount}
+                                          </span>
+                                        </span>
+                                      )}
+
                                       {isLocked && (
                                         <span
                                           className="inline-flex shrink-0 items-center gap-1 rounded bg-slate-900 px-1.5 py-0.5 text-[10px] font-semibold text-white"
@@ -670,11 +735,6 @@ export function ProposalListView({
                                         </span>
                                       )}
                                     </div>
-                                    <p className="mt-0.5 truncate text-[11px] text-slate-500 tabular-nums">
-                                      {st.penerimaPhotoCount > 0
-                                        ? `${st.penerimaPhotoCount}/${st.kpmCount} Foto Penerima`
-                                        : 'Belum ada foto penerima'}
-                                    </p>
                                   </div>
 
                                   {/* Col 2: Tipe · Tahun */}
@@ -682,38 +742,26 @@ export function ProposalListView({
                                     {prop.tipe} · {prop.tahun}
                                   </div>
 
-                                  {/* Col 3: Progres Kuota KPM */}
-                                  <div className="flex items-center gap-2.5 pr-2">
-                                    <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-100">
-                                      <div
-                                        className={`h-full rounded-full transition-all ${
-                                          isFull ? 'bg-emerald-600' : 'bg-teal-700'
-                                        }`}
-                                        style={{ width: `${pctQuota}%` }}
-                                      />
-                                    </div>
-                                    <span className="w-[74px] shrink-0 text-right text-xs font-bold text-slate-900 tabular-nums whitespace-nowrap">
-                                      {st.kpmCount}/{targetQuota}
-                                    </span>
+                                  {/* Col 3: Kuota KPM (angka/angka tanpa progress bar) */}
+                                  <div className="text-right text-xs font-bold text-slate-900 tabular-nums whitespace-nowrap">
+                                    {st.kpmCount}/{targetQuota}
                                   </div>
 
-                                  {/* Col 4: Status Dinas */}
-                                  <div className="min-w-0">
+                                  {/* Col 4: Foto Penerima (angka/angka) */}
+                                  <div className="text-right text-xs font-semibold tabular-nums whitespace-nowrap">
                                     <span
-                                      className={`inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap ${
-                                        prop.checklist.dinas ? 'text-teal-700' : 'text-amber-700'
-                                      }`}
+                                      className={
+                                        isPhotoComplete
+                                          ? 'text-teal-700'
+                                          : st.penerimaPhotoCount > 0
+                                            ? 'text-amber-700'
+                                            : 'text-slate-400'
+                                      }
                                     >
-                                      {prop.checklist.dinas ? (
-                                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                                      ) : (
-                                        <Clock className="h-3.5 w-3.5 shrink-0" />
-                                      )}
-                                      <span className="truncate">
-                                        {prop.checklist.dinas
-                                          ? 'Sudah ke Dinas'
-                                          : 'Belum ke Dinas'}
-                                      </span>
+                                      {st.penerimaPhotoCount}/{st.kpmCount}
+                                    </span>
+                                    <span className="ml-1 text-[11px] font-normal text-slate-400">
+                                      Foto
                                     </span>
                                   </div>
 
@@ -797,11 +845,13 @@ export function ProposalListView({
                           };
                           const isLocked = prop.status === 'locked';
                           const execStatus = executionStatusByProposalId.get(prop.id);
+                          const checklistInfo = getProposalChecklistSummary(
+                            prop.checklist,
+                            prop.documents
+                          );
                           const targetQuota = prop.jumlahKpm ?? 66;
-                          const pctQuota =
-                            targetQuota > 0
-                              ? Math.min(100, Math.round((st.kpmCount / targetQuota) * 100))
-                              : 0;
+                          const isPhotoComplete =
+                            st.kpmCount > 0 && st.penerimaPhotoCount >= st.kpmCount;
 
                           const swipeActions: SwipeAction[] = [];
                           if (canUpdate) {
@@ -854,76 +904,94 @@ export function ProposalListView({
                                   onClick={() => onOpenProposalDetail(prop.id)}
                                   className="min-w-0 flex-1 text-left"
                                 >
-                                  <div className="flex items-center justify-between gap-2">
-                                    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-                                      <p className="truncate text-sm font-semibold text-slate-900">
-                                        {prop.namaProposal}
-                                      </p>
-                                      {execStatus?.status === 'terlaksana' && (
-                                        <span
-                                          className="inline-flex shrink-0 items-center gap-1 rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow-xs"
-                                          title={
-                                            execStatus.pembagianStatus?.formattedDate
-                                              ? `Terlaksana · Jadwal Pembagian: ${execStatus.pembagianStatus.formattedDate}`
-                                              : 'Terlaksana (Kuota Item Dilindungi)'
-                                          }
-                                        >
-                                          <CheckCircle2 className="h-2.5 w-2.5" />
-                                          <span>Terlaksana</span>
-                                        </span>
-                                      )}
-                                      {execStatus?.status === 'pending' && (
-                                        <span
-                                          className="inline-flex shrink-0 items-center gap-1 rounded bg-amber-500 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow-xs"
-                                          title="Status Pelaksanaan: Pending"
-                                        >
-                                          <Clock className="h-2.5 w-2.5" />
-                                          <span>Pending</span>
-                                        </span>
-                                      )}
-                                      {execStatus?.status === 'batal' && (
-                                        <span
-                                          className="inline-flex shrink-0 items-center gap-1 rounded bg-rose-600 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow-xs"
-                                          title="Status Pelaksanaan: Batal"
-                                        >
-                                          <XCircle className="h-2.5 w-2.5" />
-                                          <span>Batal</span>
-                                        </span>
-                                      )}
+                                  <div className="flex items-start justify-between gap-2">
+                                    <p className="truncate text-sm font-semibold text-slate-900">
+                                      {prop.namaProposal}
+                                    </p>
+                                    <div className="flex shrink-0 items-center gap-1.5 text-xs tabular-nums">
+                                      {isLocked && <Lock className="h-3 w-3 text-rose-600" />}
+                                      <span className="font-bold text-slate-900">
+                                        {st.kpmCount}/{targetQuota}
+                                      </span>
                                     </div>
-                                    <span className="shrink-0 text-xs font-bold text-slate-900 tabular-nums">
-                                      {st.kpmCount}/{targetQuota}
-                                    </span>
                                   </div>
 
-                                  <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
-                                    <div
-                                      className="h-full rounded-full bg-teal-700"
-                                      style={{ width: `${pctQuota}%` }}
-                                    />
+                                  {/* Alur 3 Tahap: Berkas > Terlaksana > Dinas */}
+                                  <div className="mt-1.5 flex flex-wrap items-center gap-1 text-[10px] font-semibold">
+                                    <span
+                                      className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 tabular-nums ${
+                                        checklistInfo.isProposalBerkasComplete
+                                          ? 'border border-emerald-200 bg-emerald-50 text-emerald-800'
+                                          : 'border border-slate-200 bg-slate-100 text-slate-600'
+                                      }`}
+                                    >
+                                      {checklistInfo.isProposalBerkasComplete && (
+                                        <CheckCircle2 className="h-2.5 w-2.5 text-emerald-600" />
+                                      )}
+                                      <span>
+                                        {checklistInfo.isProposalBerkasComplete
+                                          ? 'Berkas Lengkap'
+                                          : `Berkas ${checklistInfo.autoDoneCount}/${checklistInfo.autoTotalCount}`}
+                                      </span>
+                                    </span>
+
+                                    <span className="text-slate-300" aria-hidden="true">›</span>
+
+                                    {execStatus?.status === 'terlaksana' ? (
+                                      <span className="inline-flex items-center gap-0.5 rounded bg-emerald-600 px-1.5 py-0.5 text-white">
+                                        <CheckCircle2 className="h-2.5 w-2.5" />
+                                        <span>Terlaksana</span>
+                                      </span>
+                                    ) : execStatus?.status === 'pending' ? (
+                                      <span className="inline-flex items-center gap-0.5 rounded bg-amber-500 px-1.5 py-0.5 text-white">
+                                        <Clock className="h-2.5 w-2.5" />
+                                        <span>Pending</span>
+                                      </span>
+                                    ) : execStatus?.status === 'batal' ? (
+                                      <span className="inline-flex items-center gap-0.5 rounded bg-rose-600 px-1.5 py-0.5 text-white">
+                                        <XCircle className="h-2.5 w-2.5" />
+                                        <span>Batal</span>
+                                      </span>
+                                    ) : (
+                                      <span className="inline-flex items-center rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-medium text-slate-500">
+                                        Belum
+                                      </span>
+                                    )}
+
+                                    <span className="text-slate-300" aria-hidden="true">›</span>
+
+                                    {prop.checklist.dinas ? (
+                                      <span className="inline-flex items-center gap-0.5 rounded bg-teal-700 px-1.5 py-0.5 text-white">
+                                        <CheckCircle2 className="h-2.5 w-2.5" />
+                                        <span>Dinas</span>
+                                      </span>
+                                    ) : checklistInfo.canCheckDinas ? (
+                                      <span className="inline-flex items-center rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-sky-800">
+                                        Siap Dinas
+                                      </span>
+                                    ) : (
+                                      <span className="inline-flex items-center rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-medium text-slate-500 tabular-nums">
+                                        Dinas {checklistInfo.dinasPrereqDoneCount}/
+                                        {checklistInfo.dinasPrereqTotalCount}
+                                      </span>
+                                    )}
                                   </div>
 
                                   <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] tabular-nums">
                                     <span className="truncate text-slate-500">
                                       {prop.tipe} · {prop.tahun}
-                                      {st.penerimaPhotoCount > 0
-                                        ? ` · ${st.penerimaPhotoCount} foto`
-                                        : ''}
                                     </span>
-                                    <div className="flex shrink-0 items-center gap-1.5">
-                                      {isLocked && (
-                                        <Lock className="h-3 w-3 text-rose-600" />
-                                      )}
-                                      <span
-                                        className={`font-medium ${
-                                          prop.checklist.dinas ? 'text-teal-700' : 'text-amber-700'
-                                        }`}
-                                      >
-                                        {prop.checklist.dinas
-                                          ? 'Sudah ke Dinas'
-                                          : 'Belum ke Dinas'}
-                                      </span>
-                                    </div>
+                                    <span
+                                      className={`shrink-0 font-semibold ${
+                                        isPhotoComplete
+                                          ? 'text-teal-700'
+                                          : st.penerimaPhotoCount > 0
+                                            ? 'text-amber-700'
+                                            : 'text-slate-400'
+                                      }`}
+                                    >
+                                      Foto {st.penerimaPhotoCount}/{st.kpmCount}
+                                    </span>
                                   </div>
                                 </button>
 

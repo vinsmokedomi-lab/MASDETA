@@ -203,6 +203,53 @@ export function normalizeProposalChecklist(
   return normalized;
 }
 
+export const DINAS_PREREQUISITE_KEYS: ManualProposalChecklistKey[] = [
+  'laporanFoto',
+  'bast',
+  'sptjm',
+  'absensiMakanMinum',
+  'absensiDinas',
+];
+
+export const DINAS_PREREQUISITE_KEY_SET = new Set<ManualProposalChecklistKey>(
+  DINAS_PREREQUISITE_KEYS
+);
+
+export interface DinasPrerequisiteStatus {
+  ready: boolean;
+  doneCount: number;
+  totalCount: number;
+  missingKeys: ManualProposalChecklistKey[];
+  missingLabels: string[];
+}
+
+export function getDinasPrerequisiteStatus(
+  raw?: Partial<ProposalChecklist> | null,
+  docs?: ProposalDocuments | null
+): DinasPrerequisiteStatus {
+  const normalized = normalizeProposalChecklist(raw, docs);
+  const missingKeys: ManualProposalChecklistKey[] = [];
+  const missingLabels: string[] = [];
+
+  for (const key of DINAS_PREREQUISITE_KEYS) {
+    if (!normalized[key]) {
+      missingKeys.push(key);
+      const cfg = MANUAL_PROPOSAL_CHECKLIST_ITEMS.find((item) => item.key === key);
+      missingLabels.push(cfg?.shortLabel || cfg?.label || key);
+    }
+  }
+
+  const totalCount = DINAS_PREREQUISITE_KEYS.length;
+  const doneCount = totalCount - missingKeys.length;
+  return {
+    ready: missingKeys.length === 0,
+    doneCount,
+    totalCount,
+    missingKeys,
+    missingLabels,
+  };
+}
+
 export function toggleManualProposalChecklistItem(
   current: Partial<ProposalChecklist> | null | undefined,
   key: ManualProposalChecklistKey,
@@ -210,6 +257,15 @@ export function toggleManualProposalChecklistItem(
   docs?: ProposalDocuments | null
 ): ProposalChecklist {
   const base = normalizeProposalChecklist(current, docs);
+
+  // Dinas hanya bisa dicentang jika 5 berkas penyaluran (Laporan Foto, BAST, SPTJM, Absensi Makan Minum, Absensi Dinas) sudah aktif semua
+  if (key === 'dinas' && nextValue) {
+    const prereq = getDinasPrerequisiteStatus(base, docs);
+    if (!prereq.ready) {
+      return base;
+    }
+  }
+
   const config = MANUAL_PROPOSAL_CHECKLIST_ITEMS.find((item) => item.key === key);
   const next: ProposalChecklist = {
     ...base,
@@ -222,6 +278,13 @@ export function toggleManualProposalChecklistItem(
       delete next[config.timeKey];
     }
   }
+
+  // Jika salah satu dari 5 syarat penyaluran dimatikan, otomatis matikan status Dinas agar konsisten
+  if (DINAS_PREREQUISITE_KEY_SET.has(key) && !nextValue && next.dinas) {
+    next.dinas = false;
+    delete next.dinasAt;
+  }
+
   return next;
 }
 
@@ -242,6 +305,11 @@ export interface ProposalChecklistSummary {
   manualTotalCount: number;
   autoDoneCount: number;
   autoTotalCount: number;
+  isProposalBerkasComplete: boolean;
+  dinasPrereqDoneCount: number;
+  dinasPrereqTotalCount: number;
+  canCheckDinas: boolean;
+  dinasMissingLabels: string[];
   manualItems: Array<ProposalChecklistStatusItem & { key: ManualProposalChecklistKey; donePrefix: string }>;
   autoItems: Array<ProposalChecklistStatusItem & { key: AutoProposalChecklistKey }>;
   doneLabels: string[];
@@ -253,6 +321,7 @@ export function getProposalChecklistSummary(
   docs?: ProposalDocuments | null
 ): ProposalChecklistSummary {
   const normalized = normalizeProposalChecklist(raw, docs);
+  const dinasPrereq = getDinasPrerequisiteStatus(normalized, docs);
 
   const manualItems = MANUAL_PROPOSAL_CHECKLIST_ITEMS.map((item) => ({
     key: item.key,
@@ -286,6 +355,11 @@ export function getProposalChecklistSummary(
     manualTotalCount: manualItems.length,
     autoDoneCount,
     autoTotalCount: autoItems.length,
+    isProposalBerkasComplete: autoDoneCount === autoItems.length && autoItems.length > 0,
+    dinasPrereqDoneCount: dinasPrereq.doneCount,
+    dinasPrereqTotalCount: dinasPrereq.totalCount,
+    canCheckDinas: dinasPrereq.ready,
+    dinasMissingLabels: dinasPrereq.missingLabels,
     manualItems,
     autoItems,
     doneLabels: allItems.filter((item) => item.done).map((item) => item.shortLabel),

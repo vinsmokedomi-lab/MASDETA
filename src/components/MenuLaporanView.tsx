@@ -29,6 +29,8 @@ import {
   KpmDocumentFile,
   KpmRecord,
   PhotoSmartCropBox,
+  ProposalChecklist,
+  ProposalDocuments,
   ProposalRecord,
   ProposalReportMetaEntry,
   ProposalReportMetaMap,
@@ -39,9 +41,11 @@ import {
 } from '../types/kpm';
 import {
   buildMergedProposalSlots,
+  formatUploadDateTime,
   hasRenderableMedia,
   resolveProposalSlotStateForGroup,
 } from '../utils/imageProcessor';
+import { toggleManualProposalChecklistItem } from '../utils/proposalChecklist';
 import {
   DEFAULT_LAPORAN_KOP,
   LaporanClosingPlacement,
@@ -81,6 +85,11 @@ interface MenuLaporanViewProps {
     proposalId: string,
     patch: Partial<ProposalReportMetaEntry>
   ) => void;
+  onUpdateProposalDocuments?: (
+    proposalId: string,
+    documents: ProposalDocuments,
+    checklist: ProposalChecklist
+  ) => void | Promise<void>;
   onSelectKpm?: (record: KpmRecord) => void;
   onPreviewDocument: (file: KpmDocumentFile, title: string) => void;
   onBack: () => void;
@@ -99,6 +108,85 @@ function doesRecordBelongToProposal(record: KpmRecord, proposal: ProposalRecord)
   return false;
 }
 
+type PdfExportPageScope = 'all' | 'current' | 'custom';
+
+function parsePageRangeExpression(
+  expr: string,
+  maxPage: number
+): { pageNumbers: number[]; invalidTokens: string[] } {
+  const trimmed = expr.trim();
+  if (!trimmed || maxPage <= 0) {
+    return { pageNumbers: [], invalidTokens: [] };
+  }
+  const tokens = trimmed
+    .split(/[,;]+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+  const selected = new Set<number>();
+  const invalidTokens: string[] = [];
+
+  for (const token of tokens) {
+    const rangeMatch = token.match(/^(\d+)\s*[-–]\s*(\d+)$/);
+    if (rangeMatch) {
+      const startRaw = Number(rangeMatch[1]);
+      const endRaw = Number(rangeMatch[2]);
+      if (
+        !Number.isInteger(startRaw) ||
+        !Number.isInteger(endRaw) ||
+        startRaw < 1 ||
+        endRaw < 1 ||
+        startRaw > maxPage ||
+        endRaw > maxPage
+      ) {
+        invalidTokens.push(token);
+        continue;
+      }
+      const from = Math.min(startRaw, endRaw);
+      const to = Math.max(startRaw, endRaw);
+      for (let p = from; p <= to; p += 1) {
+        selected.add(p);
+      }
+      continue;
+    }
+
+    if (/^\d+$/.test(token)) {
+      const num = Number(token);
+      if (num >= 1 && num <= maxPage) {
+        selected.add(num);
+      } else {
+        invalidTokens.push(token);
+      }
+      continue;
+    }
+
+    invalidTokens.push(token);
+  }
+
+  return {
+    pageNumbers: Array.from(selected).sort((a, b) => a - b),
+    invalidTokens,
+  };
+}
+
+function formatPageNumberListCompact(pageNumbers: number[]): string {
+  if (pageNumbers.length === 0) return '';
+  const sorted = Array.from(new Set(pageNumbers)).sort((a, b) => a - b);
+  const parts: string[] = [];
+  let start = sorted[0];
+  let prev = sorted[0];
+  for (let i = 1; i <= sorted.length; i += 1) {
+    const cur = sorted[i];
+    if (cur === prev + 1) {
+      prev = cur;
+      continue;
+    }
+    parts.push(start === prev ? `${start}` : `${start}-${prev}`);
+    start = cur;
+    prev = cur;
+  }
+  return parts.join(', ');
+}
+
 export function MenuLaporanView({
   selectedYear = 'all',
   proposals,
@@ -110,6 +198,7 @@ export function MenuLaporanView({
   proposalReportMetaMap = {},
   canUpdate = true,
   onSaveProposalReportMeta,
+  onUpdateProposalDocuments,
   onSelectKpm,
   onPreviewDocument,
   onBack,
@@ -137,9 +226,11 @@ export function MenuLaporanView({
 
   const [filterYear, setFilterYear] = useState<string>(initialYear);
   const [filterTipe, setFilterTipe] = useState<'all' | ProposalTipe>('all');
+  const [filterDelivery, setFilterDelivery] = useState<'all' | 'pending' | 'submitted'>('all');
   const [selectedProposalId, setSelectedProposalId] = useState<string>('');
+  const [isUpdatingDeliveryStatus, setIsUpdatingDeliveryStatus] = useState(false);
 
-  const filteredProposals = useMemo(() => {
+  const baseProposals = useMemo(() => {
     return proposals
       .filter((p) => {
         if (filterYear && p.tahun !== filterYear) return false;
@@ -148,6 +239,26 @@ export function MenuLaporanView({
       })
       .sort((a, b) => a.namaProposal.localeCompare(b.namaProposal, 'id'));
   }, [proposals, filterYear, filterTipe]);
+
+  const deliveryStats = useMemo(() => {
+    let submitted = 0;
+    for (let i = 0; i < baseProposals.length; i += 1) {
+      if (baseProposals[i].checklist?.laporanFoto) submitted += 1;
+    }
+    return {
+      total: baseProposals.length,
+      submitted,
+      pending: baseProposals.length - submitted,
+    };
+  }, [baseProposals]);
+
+  const filteredProposals = useMemo(() => {
+    if (filterDelivery === 'all') return baseProposals;
+    return baseProposals.filter((p) => {
+      const isSubmitted = Boolean(p.checklist?.laporanFoto);
+      return filterDelivery === 'submitted' ? isSubmitted : !isSubmitted;
+    });
+  }, [baseProposals, filterDelivery]);
 
   // Pastikan selalu ada proposal terpilih jika tersedia
   useEffect(() => {
@@ -166,18 +277,70 @@ export function MenuLaporanView({
     [filteredProposals, selectedProposalId]
   );
 
-  // Hitung ringkasan foto per proposal untuk label dropdown
+  const activeLaporanFotoSubmitted = Boolean(activeProposal?.checklist?.laporanFoto);
+  const activeLaporanFotoSubmittedAt = activeProposal?.checklist?.laporanFotoAt;
+  const canToggleLaporanFotoStatus = Boolean(
+    activeProposal &&
+      onUpdateProposalDocuments &&
+      canUpdate &&
+      !isOffline &&
+      activeProposal.status !== 'locked'
+  );
+
+  const handleToggleLaporanFotoSubmitted = async () => {
+    if (!activeProposal || !onUpdateProposalDocuments || isUpdatingDeliveryStatus) return;
+    if (!canUpdate || isOffline || activeProposal.status === 'locked') return;
+    setIsUpdatingDeliveryStatus(true);
+    try {
+      const existingDocs = activeProposal.documents || {};
+      const nextChecklist = toggleManualProposalChecklistItem(
+        activeProposal.checklist,
+        'laporanFoto',
+        !activeLaporanFotoSubmitted,
+        existingDocs
+      );
+      await onUpdateProposalDocuments(activeProposal.id, existingDocs, nextChecklist);
+    } finally {
+      setIsUpdatingDeliveryStatus(false);
+    }
+  };
+
+  // Hitung ringkasan foto per proposal dalam 1 pass O(N) untuk label dropdown
   const photoCountByProposalId = useMemo(() => {
     const map = new Map<string, { total: number; withPhoto: number }>();
-    filteredProposals.forEach((p) => {
-      const matched = records.filter((r) => doesRecordBelongToProposal(r, p));
-      const withPhoto = matched.filter(
-        (r) => r.documents.penerima && hasRenderableMedia(r.documents.penerima)
-      ).length;
-      map.set(p.id, { total: matched.length, withPhoto });
-    });
+    const byId = new Set<string>();
+    const byYearName = new Map<string, string>();
+    for (let i = 0; i < baseProposals.length; i += 1) {
+      const p = baseProposals[i];
+      map.set(p.id, { total: 0, withPhoto: 0 });
+      byId.add(p.id);
+      const nameKey = `${p.tahun}::${p.namaProposal.trim().toLowerCase()}`;
+      if (!byYearName.has(nameKey)) {
+        byYearName.set(nameKey, p.id);
+      }
+    }
+
+    for (let i = 0; i < records.length; i += 1) {
+      const r = records[i];
+      if (r.validasi !== 'accepted') continue;
+      let targetProposalId: string | undefined;
+      if (r.proposalId) {
+        if (byId.has(r.proposalId)) targetProposalId = r.proposalId;
+      } else {
+        targetProposalId = byYearName.get(
+          `${r.tahun}::${r.proposal.trim().toLowerCase()}`
+        );
+      }
+      if (!targetProposalId) continue;
+      const bucket = map.get(targetProposalId);
+      if (!bucket) continue;
+      bucket.total += 1;
+      if (r.documents.penerima && hasRenderableMedia(r.documents.penerima)) {
+        bucket.withPhoto += 1;
+      }
+    }
     return map;
-  }, [filteredProposals, records]);
+  }, [baseProposals, records]);
 
   // Metadata laporan tersimpan untuk proposal aktif
   const activeReportMeta: ProposalReportMetaEntry | undefined = activeProposal
@@ -226,7 +389,9 @@ export function MenuLaporanView({
     useState<LaporanClosingPlacement>('fill_last_page');
   const [showIntermezzoCaption, setShowIntermezzoCaption] = useState(false);
   const [includeMissingKpmPhoto, setIncludeMissingKpmPhoto] = useState(true);
-  const [kpmLabelFormat, setKpmLabelFormat] = useState<LaporanKpmLabelFormat>('number_name');
+  const [kpmLabelFormat, setKpmLabelFormat] = useState<LaporanKpmLabelFormat>('number_only');
+  const [exportPageScope, setExportPageScope] = useState<PdfExportPageScope>('all');
+  const [customPageRangeInput, setCustomPageRangeInput] = useState<string>('1');
 
   // Panel ekspansi
   const [albumExpanded, setAlbumExpanded] = useState(true);
@@ -669,15 +834,116 @@ export function MenuLaporanView({
     }
   };
 
+  const activePreviewPage = reportPages[previewPageIndex] || null;
+
+  // Reset pilihan halaman spesifik saat ganti proposal agar tidak salah cetak nomor halaman
+  useEffect(() => {
+    setExportPageScope('all');
+    setCustomPageRangeInput('1');
+  }, [activeProposal?.id]);
+
+  // Hitung total foto & total KPM pada keseluruhan laporan (untuk panel kanan Landscape)
+  const fullReportTotals = useMemo(() => {
+    let totalPhotos = 0;
+    let totalKpm = 0;
+    for (const page of reportPages) {
+      for (const cell of page.cells) {
+        if (cell.kind === 'intermezzo' && cell.photo.file && hasRenderableMedia(cell.photo.file)) {
+          totalPhotos += 1;
+        } else if (cell.kind === 'kpm') {
+          totalKpm += 1;
+          if (cell.file && hasRenderableMedia(cell.file)) {
+            totalPhotos += 1;
+          }
+        }
+      }
+    }
+    return { totalPhotos, totalKpm };
+  }, [reportPages]);
+
+  const parsedCustomRange = useMemo(
+    () => parsePageRangeExpression(customPageRangeInput, reportPages.length),
+    [customPageRangeInput, reportPages.length]
+  );
+
+  const selectedCustomPageSet = useMemo(
+    () => new Set(parsedCustomRange.pageNumbers),
+    [parsedCustomRange.pageNumbers]
+  );
+
+  const targetExportPages = useMemo(() => {
+    if (reportPages.length === 0) return [];
+    if (exportPageScope === 'all') return reportPages;
+    if (exportPageScope === 'current') {
+      return activePreviewPage ? [activePreviewPage] : [reportPages[0]];
+    }
+    if (parsedCustomRange.pageNumbers.length === 0) return [];
+    return reportPages.filter((p) => selectedCustomPageSet.has(p.pageNumber));
+  }, [
+    reportPages,
+    exportPageScope,
+    activePreviewPage,
+    parsedCustomRange.pageNumbers.length,
+    selectedCustomPageSet,
+  ]);
+
+  const targetExportPhotoCount = useMemo(() => {
+    let count = 0;
+    for (const page of targetExportPages) {
+      for (const cell of page.cells) {
+        if (cell.kind === 'intermezzo' && cell.photo.file && hasRenderableMedia(cell.photo.file)) {
+          count += 1;
+        } else if (cell.kind === 'kpm' && cell.file && hasRenderableMedia(cell.file)) {
+          count += 1;
+        }
+      }
+    }
+    return count;
+  }, [targetExportPages]);
+
+  const targetExportCompactLabel = useMemo(() => {
+    if (exportPageScope === 'all') return '';
+    return formatPageNumberListCompact(targetExportPages.map((p) => p.pageNumber));
+  }, [exportPageScope, targetExportPages]);
+
+  const toggleCustomPageNumber = (pageNumber: number) => {
+    const next = new Set(selectedCustomPageSet);
+    if (next.has(pageNumber)) {
+      next.delete(pageNumber);
+    } else {
+      next.add(pageNumber);
+    }
+    setCustomPageRangeInput(formatPageNumberListCompact(Array.from(next)));
+  };
+
+  const canExportSelectedPages = Boolean(
+    activeProposal &&
+      targetExportPages.length > 0 &&
+      !(exportPageScope === 'custom' && parsedCustomRange.invalidTokens.length > 0) &&
+      !isExporting
+  );
+
   const handleExportPdf = async () => {
-    if (!activeProposal || reportPages.length === 0 || isExporting) return;
+    if (!activeProposal || targetExportPages.length === 0 || isExporting) return;
+    if (exportPageScope === 'custom' && parsedCustomRange.invalidTokens.length > 0) return;
+
+    const isPartial = exportPageScope !== 'all' && targetExportPages.length < reportPages.length;
+    const rawSlug = isPartial
+      ? targetExportCompactLabel.replace(/\s+/g, '').replace(/,/g, '_')
+      : '';
+    const pageRangeSlug = isPartial
+      ? rawSlug.length <= 24
+        ? `Hal_${rawSlug}`
+        : `${targetExportPages.length}Hal_Pilihan`
+      : undefined;
+
     setIsExporting(true);
     setExportFeedback(null);
     setExportProgress({ done: 0, total: 1 });
     try {
       const result = await exportLaporanDokumentasiPdf({
         proposal: activeProposal,
-        pages: reportPages,
+        pages: targetExportPages,
         programName: programName.trim() || DEFAULT_PROPOSAL_PROGRAM_NAME,
         lokasiName: lokasiOverride.trim() || defaultLocationMeta.lokasi,
         kecamatanKota: kecKotaOverride.trim() || defaultLocationMeta.kecamatanKota,
@@ -688,18 +954,25 @@ export function MenuLaporanView({
         showIntermezzoCaption,
         photoCrops: localPhotoCrops,
         applySmartCrop: autoAdjustEnabled,
+        totalReportPages: reportPages.length,
+        totalReportPhotos: fullReportTotals.totalPhotos,
+        totalReportKpmCount: fullReportTotals.totalKpm,
+        pageRangeSlug,
         onProgress: (done, total) => setExportProgress({ done, total }),
       });
       const orientLabel = result.orientation === 'landscape' ? 'F4 Landscape' : 'F4 Portrait';
+      const scopeDesc = isPartial
+        ? `Hal ${targetExportCompactLabel} dari ${reportPages.length} hal`
+        : `${result.pageCount} halaman`;
       if (result.failedPhotoCount > 0) {
         setExportFeedback({
           type: 'error',
-          message: `PDF "${result.savedFileName}" selesai (${result.pageCount} hal ${orientLabel}), tetapi ${result.failedPhotoCount} dari ${result.expectedPhotoCount} foto gagal dimuat karena koneksi. Coba unduh ulang agar semua foto terisi.`,
+          message: `PDF "${result.savedFileName}" selesai (${scopeDesc} · ${orientLabel}), tetapi ${result.failedPhotoCount} dari ${result.expectedPhotoCount} foto gagal dimuat karena koneksi. Coba unduh ulang agar semua foto terisi.`,
         });
       } else {
         setExportFeedback({
           type: 'success',
-          message: `PDF "${result.savedFileName}" berhasil dibuat (${result.pageCount} halaman ${orientLabel}, ${result.photoLoadedCount}/${result.expectedPhotoCount} foto dimuat).`,
+          message: `PDF "${result.savedFileName}" berhasil dibuat (${scopeDesc} · ${orientLabel}, ${result.photoLoadedCount}/${result.expectedPhotoCount} foto dimuat).`,
         });
       }
     } catch (err) {
@@ -716,7 +989,6 @@ export function MenuLaporanView({
     }
   };
 
-  const activePreviewPage = reportPages[previewPageIndex] || null;
   const firstKpmPageIdx = reportPages.findIndex((p) => p.kind === 'kpm');
   const intermezzoOpeningCount =
     activeAlbum.page1Photos.length + activeAlbum.page2Photos.length;
@@ -769,7 +1041,7 @@ export function MenuLaporanView({
 
             <button
               type="button"
-              disabled={!activeProposal || reportPages.length === 0 || isExporting}
+              disabled={!canExportSelectedPages}
               onClick={() => void handleExportPdf()}
               className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-2 rounded-xl bg-teal-700 px-4 text-xs font-semibold text-white transition-colors hover:bg-teal-800 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600 whitespace-nowrap"
             >
@@ -781,8 +1053,12 @@ export function MenuLaporanView({
               ) : (
                 <>
                   <Download className="h-4 w-4" />
-                  <span>
-                    Download PDF F4 {orientation === 'landscape' ? 'Landscape' : 'Portrait'}
+                  <span className="tabular-nums">
+                    {exportPageScope === 'all'
+                      ? `Download PDF F4 ${orientation === 'landscape' ? 'Landscape' : 'Portrait'}`
+                      : exportPageScope === 'current' && activePreviewPage
+                        ? `Download Hal ${activePreviewPage.pageNumber} (F4 ${orientation === 'landscape' ? 'Landscape' : 'Portrait'})`
+                        : `Download ${targetExportPages.length} Hal Pilihan`}
                   </span>
                 </>
               )}
@@ -827,10 +1103,10 @@ export function MenuLaporanView({
           <div className="space-y-4 lg:col-span-5">
             {/* 01. Sumber Proposal */}
             <section className="rounded-2xl border border-slate-200 bg-white p-4">
-              <div className="flex items-baseline justify-between gap-2">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <h2 className="text-sm font-bold text-slate-900">01. Pilih Proposal</h2>
                 <span className="text-xs text-slate-500 tabular-nums">
-                  {filteredProposals.length} proposal
+                  {deliveryStats.total} proposal · {deliveryStats.submitted} sudah diserahkan
                 </span>
               </div>
 
@@ -884,6 +1160,37 @@ export function MenuLaporanView({
                 </div>
 
                 <div>
+                  <span className="block text-xs font-semibold text-slate-700">
+                    Status Penyerahan ke Dinas
+                  </span>
+                  <div className="mt-1.5 grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1">
+                    {(
+                      [
+                        { id: 'all', label: `Semua (${deliveryStats.total})` },
+                        { id: 'pending', label: `Belum (${deliveryStats.pending})` },
+                        { id: 'submitted', label: `Sudah (${deliveryStats.submitted})` },
+                      ] as const
+                    ).map((opt) => {
+                      const active = filterDelivery === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setFilterDelivery(opt.id)}
+                          className={`min-h-[34px] rounded-lg px-2 text-xs font-semibold transition-colors whitespace-nowrap tabular-nums ${
+                            active
+                              ? 'bg-white text-slate-900 shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
                   <label
                     htmlFor="laporan-proposal"
                     className="block text-xs font-semibold text-slate-700"
@@ -898,21 +1205,91 @@ export function MenuLaporanView({
                     className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm font-medium text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15 disabled:bg-slate-100 disabled:text-slate-500"
                   >
                     {filteredProposals.length === 0 ? (
-                      <option value="">Tidak ada proposal pada tahun ini</option>
+                      <option value="">
+                        {baseProposals.length === 0
+                          ? 'Tidak ada proposal pada tahun ini'
+                          : filterDelivery === 'pending'
+                            ? 'Semua proposal sudah diserahkan ke Dinas'
+                            : 'Belum ada proposal yang ditandai diserahkan'}
+                      </option>
                     ) : (
                       filteredProposals.map((p) => {
                         const stats = photoCountByProposalId.get(p.id);
-                        const suffix = stats
-                          ? ` — ${stats.withPhoto}/${stats.total} Foto Penerima`
-                          : '';
+                        const isSubmitted = Boolean(p.checklist?.laporanFoto);
+                        const photoPart = stats ? ` — ${stats.withPhoto}/${stats.total} Foto` : '';
+                        const prefix = isSubmitted ? '✓ ' : '';
+                        const statusPart = isSubmitted
+                          ? ' · Sudah Diserahkan'
+                          : ' · Belum Diserahkan';
                         return (
                           <option key={p.id} value={p.id}>
-                            {p.namaProposal} ({p.tipe}){suffix}
+                            {prefix}
+                            {p.namaProposal} ({p.tipe})
+                            {photoPart}
+                            {statusPart}
                           </option>
                         );
                       })
                     )}
                   </select>
+
+                  {activeProposal && (
+                    <div
+                      className={`mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-xs ${
+                        activeLaporanFotoSubmitted
+                          ? 'border-amber-200 bg-amber-50/90 text-amber-950'
+                          : 'border-slate-200 bg-slate-50/80 text-slate-700'
+                      }`}
+                    >
+                      <div className="flex min-w-0 flex-1 items-start gap-2">
+                        {activeLaporanFotoSubmitted ? (
+                          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                        ) : (
+                          <FileText className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" />
+                        )}
+                        <div className="min-w-0">
+                          <p className="font-semibold leading-snug">
+                            {activeLaporanFotoSubmitted
+                              ? 'Laporan foto sudah diserahkan ke Dinas'
+                              : 'Laporan foto belum diserahkan ke Dinas'}
+                          </p>
+                          <p
+                            className={`mt-0.5 text-[11px] leading-snug tabular-nums ${
+                              activeLaporanFotoSubmitted ? 'text-amber-800' : 'text-slate-500'
+                            }`}
+                          >
+                            {activeLaporanFotoSubmitted
+                              ? activeLaporanFotoSubmittedAt
+                                ? `Dicentang ${formatUploadDateTime(activeLaporanFotoSubmittedAt)} · Cek dulu sebelum cetak ulang agar tidak dobel.`
+                                : 'Sudah dicentang pada kelengkapan proposal · Cek dulu sebelum cetak ulang.'
+                              : 'Siap dicetak. Tandai setelah laporan foto diantar ke Dinas.'}
+                          </p>
+                        </div>
+                      </div>
+
+                      {canToggleLaporanFotoStatus && (
+                        <button
+                          type="button"
+                          disabled={isUpdatingDeliveryStatus}
+                          onClick={() => void handleToggleLaporanFotoSubmitted()}
+                          className={`inline-flex min-h-[32px] shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap disabled:opacity-60 ${
+                            activeLaporanFotoSubmitted
+                              ? 'border-amber-300 bg-white text-amber-900 hover:bg-amber-100/70'
+                              : 'border-teal-200 bg-white text-teal-800 hover:bg-teal-50'
+                          }`}
+                        >
+                          {isUpdatingDeliveryStatus ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                          )}
+                          <span>
+                            {activeLaporanFotoSubmitted ? 'Batalkan Tanda' : 'Tandai Sudah Diserahkan'}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             </section>
@@ -2185,9 +2562,146 @@ export function MenuLaporanView({
                   </div>
 
                   {/* Footer Cetak & Progress Bar */}
-                  <div className="border-t border-slate-200 bg-white px-4 py-3.5">
+                  <div className="space-y-3 border-t border-slate-200 bg-white px-4 py-3.5">
+                    {activeLaporanFotoSubmitted && (
+                      <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50/90 px-3 py-2 text-xs text-amber-950">
+                        <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+                        <span className="leading-snug">
+                          <strong>Sudah diserahkan ke Dinas.</strong> Pastikan perlu cetak ulang sebelum mengunduh PDF ini.
+                        </span>
+                      </div>
+                    )}
+
+                    {/* Pemilih Cakupan Halaman PDF */}
+                    {reportPages.length > 1 && (
+                      <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                        <div className="flex flex-wrap items-baseline justify-between gap-2">
+                          <span className="text-xs font-semibold text-slate-800">
+                            Cakupan Halaman PDF
+                          </span>
+                          <span className="text-[11px] text-slate-500 tabular-nums">
+                            {targetExportPages.length} hal · {targetExportPhotoCount} foto dimuat
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-200/70 p-1">
+                          {(
+                            [
+                              { id: 'all', label: `Semua (${reportPages.length})` },
+                              {
+                                id: 'current',
+                                label: `Hal Ini (${activePreviewPage?.pageNumber ?? 1})`,
+                              },
+                              { id: 'custom', label: 'Pilih Halaman' },
+                            ] as const
+                          ).map((opt) => {
+                            const active = exportPageScope === opt.id;
+                            return (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                disabled={isExporting}
+                                onClick={() => {
+                                  setExportPageScope(opt.id);
+                                  if (
+                                    opt.id === 'custom' &&
+                                    parsedCustomRange.pageNumbers.length === 0 &&
+                                    activePreviewPage
+                                  ) {
+                                    setCustomPageRangeInput(String(activePreviewPage.pageNumber));
+                                  }
+                                }}
+                                className={`min-h-[34px] rounded-lg px-2 text-xs font-semibold transition-colors whitespace-nowrap tabular-nums disabled:opacity-60 ${
+                                  active
+                                    ? 'bg-white text-slate-900 shadow-xs'
+                                    : 'text-slate-600 hover:text-slate-900'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {exportPageScope === 'custom' && (
+                          <div className="space-y-2 pt-0.5">
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="text"
+                                inputMode="text"
+                                disabled={isExporting}
+                                value={customPageRangeInput}
+                                onChange={(e) => setCustomPageRangeInput(e.target.value)}
+                                placeholder={`Contoh: 1, 3, 5-${Math.min(8, reportPages.length)}`}
+                                aria-label="Nomor halaman PDF yang akan diunduh"
+                                className="min-h-[38px] min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium text-slate-900 tabular-nums placeholder:text-slate-400 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15 disabled:bg-slate-100"
+                              />
+                              <button
+                                type="button"
+                                disabled={isExporting || !activePreviewPage}
+                                onClick={() => {
+                                  if (activePreviewPage) {
+                                    setCustomPageRangeInput(String(activePreviewPage.pageNumber));
+                                  }
+                                }}
+                                className="min-h-[38px] shrink-0 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap disabled:opacity-60"
+                              >
+                                Hal {activePreviewPage?.pageNumber ?? 1}
+                              </button>
+                            </div>
+
+                            {/* Tombol klik cepat per nomor halaman */}
+                            <div className="flex max-h-24 flex-wrap gap-1 overflow-y-auto pt-0.5">
+                              {reportPages.map((p) => {
+                                const isPicked = selectedCustomPageSet.has(p.pageNumber);
+                                const isCurrent = activePreviewPage?.pageNumber === p.pageNumber;
+                                return (
+                                  <button
+                                    key={p.pageNumber}
+                                    type="button"
+                                    disabled={isExporting}
+                                    onClick={() => toggleCustomPageNumber(p.pageNumber)}
+                                    title={`Halaman ${p.pageNumber}: ${p.label}`}
+                                    className={`min-h-[28px] min-w-[32px] rounded-md border px-1.5 text-[11px] font-semibold tabular-nums transition-colors disabled:opacity-60 ${
+                                      isPicked
+                                        ? 'border-teal-700 bg-teal-700 text-white'
+                                        : isCurrent
+                                          ? 'border-teal-300 bg-white text-teal-800 hover:bg-teal-50'
+                                          : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-100'
+                                    }`}
+                                  >
+                                    {p.pageNumber}
+                                  </button>
+                                );
+                              })}
+                            </div>
+
+                            {parsedCustomRange.invalidTokens.length > 0 ? (
+                              <p className="text-[11px] font-medium text-rose-600 tabular-nums">
+                                Halaman tidak valid: {parsedCustomRange.invalidTokens.join(', ')} (tersedia 1–{reportPages.length}).
+                              </p>
+                            ) : targetExportPages.length === 0 ? (
+                              <p className="text-[11px] text-slate-500">
+                                Ketik nomor/rentang halaman (misal 2, 5-7) atau klik nomor halaman di atas.
+                              </p>
+                            ) : (
+                              <p className="text-[11px] text-slate-600 tabular-nums">
+                                Nomor halaman asli tetap terjaga: <strong>Hal {targetExportCompactLabel}</strong> dari {reportPages.length}.
+                              </p>
+                            )}
+                          </div>
+                        )}
+
+                        {exportPageScope === 'current' && activePreviewPage && (
+                          <p className="text-[11px] text-slate-600 tabular-nums">
+                            Hanya memuat foto di <strong>Hal {activePreviewPage.pageNumber}</strong> ({activePreviewPage.label}) dengan nomor halaman asli tetap <strong>{activePreviewPage.pageNumber}/{reportPages.length}</strong>.
+                          </p>
+                        )}
+                      </div>
+                    )}
+
                     {isExporting && exportProgress && (
-                      <div className="mb-3">
+                      <div>
                         <div className="flex items-center justify-between text-xs text-slate-600 tabular-nums">
                           <span>Memuat gambar untuk PDF...</span>
                           <span className="font-semibold text-teal-700">
@@ -2205,7 +2719,7 @@ export function MenuLaporanView({
 
                     <button
                       type="button"
-                      disabled={!activeProposal || reportPages.length === 0 || isExporting}
+                      disabled={!canExportSelectedPages}
                       onClick={() => void handleExportPdf()}
                       className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-teal-700 px-5 text-sm font-semibold text-white transition-colors hover:bg-teal-800 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600"
                     >
@@ -2221,8 +2735,15 @@ export function MenuLaporanView({
                         <>
                           <Download className="h-4 w-4" />
                           <span className="tabular-nums">
-                            Download PDF Laporan ({reportPages.length} Halaman · F4{' '}
-                            {orientation === 'landscape' ? 'Landscape' : 'Portrait'})
+                            {exportPageScope === 'all'
+                              ? activeLaporanFotoSubmitted
+                                ? `Download Ulang PDF (${reportPages.length} Hal · F4 ${orientation === 'landscape' ? 'Landscape' : 'Portrait'})`
+                                : `Download PDF Laporan (${reportPages.length} Halaman · F4 ${orientation === 'landscape' ? 'Landscape' : 'Portrait'})`
+                              : exportPageScope === 'current' && activePreviewPage
+                                ? `Download PDF Hal ${activePreviewPage.pageNumber} (F4 ${orientation === 'landscape' ? 'Landscape' : 'Portrait'})`
+                                : targetExportPages.length > 0
+                                  ? `Download PDF ${targetExportPages.length} Hal Pilihan (Hal ${targetExportCompactLabel})`
+                                  : 'Pilih Halaman Terlebih Dahulu'}
                           </span>
                         </>
                       )}

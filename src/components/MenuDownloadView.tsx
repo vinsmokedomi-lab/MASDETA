@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { DownloadPengelolaPanel } from './DownloadPengelolaPanel';
 import { DownloadPhotoRecapPanel } from './DownloadPhotoRecapPanel';
+import { DownloadProposalRecapPanel } from './DownloadProposalRecapPanel';
 import { DownloadStandalonePanel } from './DownloadStandalonePanel';
 import { uploadMediaToDrive } from '../services/driveManager';
 import { TAHUN_OPTIONS } from '../data/kpmOptions';
@@ -45,6 +46,7 @@ import {
   PengelolaProfile,
   ProposalBastMap,
   ProposalRecord,
+  ProposalReportMetaMap,
   ProposalSlotMap,
   ProposalTipe,
   ReportTemplateConfig,
@@ -112,7 +114,12 @@ type DownloadPrintMode =
   | 'cat_nomor'
   | 'absensi';
 
-type DownloadHubMode = DownloadPrintMode | 'pengelola' | 'standalone' | 'rekap_foto';
+type DownloadHubMode =
+  | DownloadPrintMode
+  | 'pengelola'
+  | 'standalone'
+  | 'rekap_foto'
+  | 'rekap_proposal';
 
 interface DownloadFormatCatalogItem {
   id: DownloadHubMode;
@@ -163,6 +170,14 @@ const DOWNLOAD_FORMAT_CATALOG: DownloadFormatCatalogItem[] = [
     subtitle: 'Cek & unduh daftar KPM yang belum atau sudah memiliki foto penerima per tahun anggaran.',
     formatNote: 'PDF F4 · Excel',
     Icon: Camera,
+  },
+  {
+    id: 'rekap_proposal',
+    group: 'data',
+    label: 'Rekap Kelengkapan Proposal',
+    subtitle: 'Cek & unduh daftar proposal yang sudah lengkap berkasnya dan/atau sudah diserahkan ke Dinas.',
+    formatNote: 'PDF F4 · Excel',
+    Icon: FileCheck2,
   },
   {
     id: 'kupon',
@@ -316,6 +331,7 @@ interface MenuDownloadViewProps {
   schedules?: ScheduleEventItem[];
   scheduleBooks?: ScheduleBook[];
   scheduleBookMap?: Record<string, string>;
+  proposalReportMetaMap?: ProposalReportMetaMap;
   reportTemplate?: ReportTemplateConfig;
   onSaveReportTemplate?: (next: ReportTemplateConfig) => void;
   couponConfig?: CouponPrintConfig;
@@ -410,6 +426,7 @@ export function MenuDownloadView({
   schedules = [],
   scheduleBooks = DEFAULT_SCHEDULE_BOOKS,
   scheduleBookMap = {},
+  proposalReportMetaMap = {},
   reportTemplate,
   onSaveReportTemplate,
   couponConfig,
@@ -2603,7 +2620,12 @@ export function MenuDownloadView({
 
   const openDownloadMode = (mode: DownloadHubMode) => {
     setActiveHubMode(mode);
-    if (mode !== 'pengelola' && mode !== 'standalone' && mode !== 'rekap_foto') {
+    if (
+      mode !== 'pengelola' &&
+      mode !== 'standalone' &&
+      mode !== 'rekap_foto' &&
+      mode !== 'rekap_proposal'
+    ) {
       setPrintMode(mode);
     }
     if (typeof window !== 'undefined') {
@@ -2846,6 +2868,18 @@ export function MenuDownloadView({
                 wilayahList={wilayahList}
                 reportTemplate={templateDraft}
                 proposalSlotMap={proposalSlotMap}
+              />
+            ) : activeHubMode === 'rekap_proposal' ? (
+              /* SUB-HALAMAN BARU 4: REKAP KELENGKAPAN & PENYERAHAN PROPOSAL */
+              <DownloadProposalRecapPanel
+                proposals={proposals}
+                records={records}
+                wilayahList={wilayahList}
+                schedules={schedules}
+                scheduleBooks={effectiveScheduleBooks}
+                scheduleBookMap={scheduleBookMap}
+                proposalReportMetaMap={proposalReportMetaMap}
+                reportTemplate={templateDraft}
               />
             ) : (
               /* SUB-HALAMAN 8 FORMAT CETAK PDF/EXCEL (WORKSPACE 2 KOLOM YANG LEGA) */

@@ -609,6 +609,8 @@ export function ProposalForm({
                 {MANUAL_PROPOSAL_CHECKLIST_ITEMS.map((row) => {
                   const isOn = Boolean(values.checklist[row.key]);
                   const recordedAt = values.checklist[row.timeKey];
+                  const isDinasBlocked =
+                    row.key === 'dinas' && !isOn && !checklistSummary.canCheckDinas;
                   return (
                     <div
                       key={row.key}
@@ -617,6 +619,16 @@ export function ProposalForm({
                       <div className="min-w-0">
                         <p className="text-xs font-semibold text-slate-900">{row.label}</p>
                         <p className="text-[11px] text-slate-500">{row.description}</p>
+                        {isDinasBlocked && (
+                          <p className="mt-0.5 text-[11px] font-medium text-amber-700 leading-snug tabular-nums">
+                            Lengkapi 5 berkas penyaluran dulu ({checklistSummary.dinasPrereqDoneCount}/{checklistSummary.dinasPrereqTotalCount}): {checklistSummary.dinasMissingLabels.join(', ')}
+                          </p>
+                        )}
+                        {row.key === 'dinas' && !isOn && checklistSummary.canCheckDinas && (
+                          <p className="mt-0.5 text-[11px] font-medium text-teal-700 leading-snug">
+                            Semua 5 berkas penyaluran sudah lengkap — siap dicentang ke Dinas.
+                          </p>
+                        )}
                         {isOn && recordedAt && (
                           <p className="mt-0.5 flex items-center gap-1 text-[11px] text-teal-700 tabular-nums">
                             <Clock className="h-3 w-3 shrink-0" />
@@ -629,9 +641,12 @@ export function ProposalForm({
 
                       <SwitchToggle
                         checked={isOn}
-                        disabled={isFormReadOnly}
+                        disabled={isFormReadOnly || isDinasBlocked}
                         label={row.label}
-                        onToggle={() => updateManualChecklist(row.key, !isOn)}
+                        onToggle={() => {
+                          if (isDinasBlocked) return;
+                          updateManualChecklist(row.key, !isOn);
+                        }}
                       />
                     </div>
                   );

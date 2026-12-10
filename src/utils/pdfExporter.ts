@@ -9504,6 +9504,10 @@ export interface ExportLaporanDokumentasiPortraitOptions {
   showIntermezzoCaption?: boolean;
   photoCrops?: Record<string, PhotoSmartCropBox>;
   applySmartCrop?: boolean;
+  totalReportPages?: number;
+  totalReportPhotos?: number;
+  totalReportKpmCount?: number;
+  pageRangeSlug?: string;
   fileName?: string;
   onProgress?: (done: number, total: number) => void;
 }
@@ -9517,10 +9521,14 @@ export async function exportLaporanDokumentasiPortraitPdf({
   tahun,
   orientation = 'portrait',
   kopConfig,
-  kpmLabelFormat = 'number_name',
+  kpmLabelFormat = 'number_only',
   showIntermezzoCaption = false,
   photoCrops,
   applySmartCrop = true,
+  totalReportPages,
+  totalReportPhotos,
+  totalReportKpmCount,
+  pageRangeSlug,
   fileName,
   onProgress,
 }: ExportLaporanDokumentasiPortraitOptions): Promise<{
@@ -9829,6 +9837,7 @@ export async function exportLaporanDokumentasiPortraitPdf({
   };
 
   const totalPages = pages.length;
+  const effectiveTotalPages = Math.max(totalReportPages ?? totalPages, totalPages);
   const cleanProgram = (programName || 'BANTUAN USAHA MANDIRI').trim().toUpperCase();
   const cleanLokasi = (lokasiName || proposal.namaProposal || '-').trim().toUpperCase();
   const cleanKecKota = (kecamatanKota || 'PONTIANAK').trim().toUpperCase();
@@ -9926,7 +9935,7 @@ export async function exportLaporanDokumentasiPortraitPdf({
 
       drawCenteredMultiLine(cleanKecKota, frameX + cellW / 2, metaY4, metaRow4H, cellW - 6, 9, 'normal');
       drawCenteredMultiLine(cleanTahun, midX + cellW / 4, metaY4, metaRow4H, cellW / 2 - 4, 9.5, 'normal');
-      drawCenteredMultiLine(`${pageIdx + 1} / ${totalPages}`, tahunMidX + cellW / 4, metaY4, metaRow4H, cellW / 2 - 4, 9.5, 'normal');
+      drawCenteredMultiLine(`${page.pageNumber || pageIdx + 1} / ${effectiveTotalPages}`, tahunMidX + cellW / 4, metaY4, metaRow4H, cellW / 2 - 4, 9.5, 'normal');
     } else {
       // ==================== F4 LANDSCAPE (330 x 215 mm) ====================
       // Kiri: Grid Foto 2x2 (220 x 185 mm) | Kanan: Panel Kop & Identitas (75 x 185 mm)
@@ -10034,16 +10043,16 @@ export async function exportLaporanDokumentasiPortraitPdf({
             : 'TOTAL';
       const middleValue =
         page.kind === 'intermezzo-1'
-          ? String(expectedPhotoCount)
+          ? String(totalReportPhotos ?? expectedPhotoCount)
           : page.kind === 'intermezzo-2'
-            ? String(totalKpmCells)
+            ? String(totalReportKpmCount ?? totalKpmCells)
             : String(filledCellsOnPage);
 
       drawCenteredMultiLine('HAL', panelX + subColW * 0.5, y7, rFootLblH, subColW - 2, 8.2, 'bold');
       drawCenteredMultiLine(middleHeader, panelX + subColW * 1.5, y7, rFootLblH, subColW - 2, 7.6, 'bold', 2);
       drawCenteredMultiLine('TAHUN', panelX + subColW * 2.5, y7, rFootLblH, subColW - 2, 8.2, 'bold');
 
-      drawCenteredMultiLine(`${pageIdx + 1}`, panelX + subColW * 0.5, y8, rFootValH, subColW - 2, 9.8, 'normal');
+      drawCenteredMultiLine(`${page.pageNumber || pageIdx + 1}`, panelX + subColW * 0.5, y8, rFootValH, subColW - 2, 9.8, 'normal');
       drawCenteredMultiLine(middleValue, panelX + subColW * 1.5, y8, rFootValH, subColW - 2, 9.8, 'normal');
       drawCenteredMultiLine(cleanTahun, panelX + subColW * 2.5, y8, rFootValH, subColW - 2, 9.8, 'normal');
     }
@@ -10054,7 +10063,8 @@ export async function exportLaporanDokumentasiPortraitPdf({
     .trim()
     .replace(/\s+/g, '_');
   const orientSlug = isLandscape ? 'Landscape' : 'Portrait';
-  const defaultName = `Laporan_Foto_${safeSlug}_${cleanTahun}_F4_${orientSlug}`;
+  const rangePart = pageRangeSlug ? `_${pageRangeSlug}` : '';
+  const defaultName = `Laporan_Foto_${safeSlug}_${cleanTahun}_F4_${orientSlug}${rangePart}`;
   const saved = await saveOrOpenPdfDocument(doc, fileName || defaultName);
 
   return {

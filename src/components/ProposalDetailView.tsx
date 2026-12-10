@@ -2106,6 +2106,7 @@ export function ProposalDetailView({
     nextValue: boolean
   ) => {
     if (!canQuickToggleChecklist || !onUpdateProposalDocuments || togglingChecklistKey) return;
+    if (key === 'dinas' && nextValue && !checklistSummary.canCheckDinas) return;
     setTogglingChecklistKey(key);
     try {
       const nextChecklist = toggleManualProposalChecklistItem(
@@ -2283,21 +2284,97 @@ export function ProposalDetailView({
                 <span className="font-medium text-slate-700">{proposal.tipe}</span>
                 <span className="text-slate-300" aria-hidden="true">·</span>
                 <span>Tahun {proposal.tahun}</span>
-                <span className="text-slate-300" aria-hidden="true">·</span>
-                <span
-                  className={
-                    proposal.checklist.dinas
-                      ? 'font-medium text-teal-700'
-                      : 'text-slate-500'
-                  }
-                >
-                  {proposal.checklist.dinas ? 'Sudah ke Dinas' : 'Belum ke Dinas'}
-                </span>
               </p>
 
               <p className="shrink-0 whitespace-nowrap text-[11px] text-slate-400 tabular-nums">
                 Diperbarui {formatUploadDateTime(proposal.updatedAt)}
               </p>
+            </div>
+
+            {/* Alur Status 3 Tahap: Kelengkapan Proposal > Terlaksana > Dinas */}
+            <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px] font-semibold">
+              <span
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 tabular-nums ${
+                  checklistSummary.isProposalBerkasComplete
+                    ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                    : 'bg-slate-100 text-slate-600 border border-slate-200'
+                }`}
+                title={`Berkas Proposal & Cap: ${checklistSummary.autoDoneCount}/${checklistSummary.autoTotalCount}`}
+              >
+                {checklistSummary.isProposalBerkasComplete && (
+                  <CheckCircle2 className="h-3 w-3 text-emerald-600" />
+                )}
+                <span>
+                  {checklistSummary.isProposalBerkasComplete
+                    ? 'Berkas Lengkap'
+                    : `Berkas ${checklistSummary.autoDoneCount}/${checklistSummary.autoTotalCount}`}
+                </span>
+              </span>
+
+              <span className="text-slate-300" aria-hidden="true">›</span>
+
+              <span
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 ${
+                  effectiveExecution.status === 'terlaksana'
+                    ? 'bg-emerald-600 text-white'
+                    : effectiveExecution.status === 'pending'
+                      ? 'bg-amber-500 text-white'
+                      : effectiveExecution.status === 'batal'
+                        ? 'bg-rose-600 text-white'
+                        : 'bg-slate-100 text-slate-500 border border-slate-200'
+                }`}
+              >
+                {effectiveExecution.status === 'terlaksana' ? (
+                  <>
+                    <CheckCircle2 className="h-3 w-3" />
+                    <span>Terlaksana</span>
+                  </>
+                ) : effectiveExecution.status === 'pending' ? (
+                  <>
+                    <Clock className="h-3 w-3" />
+                    <span>Pending</span>
+                  </>
+                ) : effectiveExecution.status === 'batal' ? (
+                  <>
+                    <X className="h-3 w-3" />
+                    <span>Batal</span>
+                  </>
+                ) : (
+                  <span>Belum Terlaksana</span>
+                )}
+              </span>
+
+              <span className="text-slate-300" aria-hidden="true">›</span>
+
+              <span
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 tabular-nums ${
+                  proposal.checklist.dinas
+                    ? 'bg-teal-700 text-white'
+                    : checklistSummary.canCheckDinas
+                      ? 'bg-sky-50 text-sky-800 border border-sky-200'
+                      : 'bg-slate-100 text-slate-500 border border-slate-200'
+                }`}
+                title={
+                  proposal.checklist.dinas
+                    ? 'Sudah diserahkan ke Dinas'
+                    : checklistSummary.canCheckDinas
+                      ? 'Semua 5 berkas penyaluran lengkap, siap diserahkan ke Dinas'
+                      : `Penyaluran ${checklistSummary.dinasPrereqDoneCount}/${checklistSummary.dinasPrereqTotalCount} · Belum lengkap: ${checklistSummary.dinasMissingLabels.join(', ')}`
+                }
+              >
+                {proposal.checklist.dinas ? (
+                  <>
+                    <CheckCircle2 className="h-3 w-3" />
+                    <span>Dinas</span>
+                  </>
+                ) : checklistSummary.canCheckDinas ? (
+                  <span>Siap Dinas</span>
+                ) : (
+                  <span>
+                    Dinas {checklistSummary.dinasPrereqDoneCount}/{checklistSummary.dinasPrereqTotalCount}
+                  </span>
+                )}
+              </span>
             </div>
           </div>
 
@@ -2419,17 +2496,25 @@ export function ProposalDetailView({
                   <div className="mt-2 grid grid-cols-1 gap-x-5 sm:grid-cols-2">
                     {checklistSummary.manualItems.map((item) => {
                       const isBusy = togglingChecklistKey === item.key;
-                      const isClickable = canQuickToggleChecklist && !togglingChecklistKey;
+                      const isDinasBlocked =
+                        item.key === 'dinas' && !item.done && !checklistSummary.canCheckDinas;
+                      const isClickable =
+                        canQuickToggleChecklist && !togglingChecklistKey && !isDinasBlocked;
                       return (
                         <button
                           key={item.key}
                           type="button"
                           disabled={!isClickable}
+                          title={
+                            isDinasBlocked
+                              ? `Lengkapi dulu: ${checklistSummary.dinasMissingLabels.join(', ')}`
+                              : undefined
+                          }
                           onClick={() => handleToggleManualChecklistItem(item.key, !item.done)}
                           className={`flex min-h-[36px] items-center justify-between gap-2 border-b border-slate-100 py-1.5 text-left transition-colors ${
                             isClickable
                               ? 'cursor-pointer hover:bg-slate-50/80'
-                              : 'cursor-default'
+                              : 'cursor-default opacity-80'
                           }`}
                         >
                           <span
@@ -2441,9 +2526,17 @@ export function ProposalDetailView({
                           >
                             {item.label}
                           </span>
-                          <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] whitespace-nowrap">
+                          <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] whitespace-nowrap tabular-nums">
                             {isBusy ? (
                               <Loader2 className="h-3 w-3 animate-spin text-teal-700" />
+                            ) : isDinasBlocked ? (
+                              <span className="inline-flex items-center gap-1 font-medium text-amber-700">
+                                <Lock className="h-3 w-3 shrink-0" />
+                                <span>
+                                  {checklistSummary.dinasPrereqDoneCount}/
+                                  {checklistSummary.dinasPrereqTotalCount}
+                                </span>
+                              </span>
                             ) : (
                               <span
                                 className={

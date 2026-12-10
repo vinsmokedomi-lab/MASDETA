@@ -113,7 +113,9 @@ import {
   PengelolaBookingItem,
   PengelolaProfile,
   ProposalBastMap,
+  ProposalChecklist,
   ProposalDestinationType,
+  ProposalDocuments,
   ProposalKpmHistoryEntry,
   ProposalRabMap,
   ProposalRecord,
@@ -378,6 +380,11 @@ interface MenuHubViewProps {
     proposalId: string,
     patch: Partial<ProposalReportMetaEntry>
   ) => void;
+  onUpdateProposalDocuments?: (
+    proposalId: string,
+    documents: ProposalDocuments,
+    checklist: ProposalChecklist
+  ) => void | Promise<void>;
 }
 
 export function MenuHubView({
@@ -495,6 +502,7 @@ export function MenuHubView({
   onSavePengelolaBookings,
   proposalReportMetaMap = {},
   onSaveProposalReportMeta,
+  onUpdateProposalDocuments,
 }: MenuHubViewProps) {
   const isDesktopWeb = useIsDesktopWeb();
   const isNativeApp = !isDesktopWeb;
@@ -7640,6 +7648,7 @@ export function MenuHubView({
           schedules={schedules}
           scheduleBooks={scheduleBooks}
           scheduleBookMap={scheduleBookMap}
+          proposalReportMetaMap={proposalReportMetaMap}
           reportTemplate={reportTemplate}
           onSaveReportTemplate={onSaveReportTemplate}
           couponConfig={couponConfig}
@@ -7947,6 +7956,7 @@ export function MenuHubView({
         proposalReportMetaMap={proposalReportMetaMap}
         canUpdate={canUpdate}
         onSaveProposalReportMeta={onSaveProposalReportMeta}
+        onUpdateProposalDocuments={onUpdateProposalDocuments}
         onSelectKpm={onSelectKpm}
         onPreviewDocument={onPreviewDocument}
         onBack={() => onChangeSection('root')}

@@ -712,8 +712,12 @@ export function KpmListView({
     ? Math.max(visibleLimit, mergedSlots.length <= 250 ? 250 : visibleLimit)
     : visibleLimit;
 
+  const isDesktopWeb = useIsDesktopWeb();
+  const isNativeApp = !isDesktopWeb;
+
   const canDragReorder = Boolean(
-    isSlotViewActive &&
+    isDesktopWeb &&
+      isSlotViewActive &&
       activeProposalRecord &&
       canUpdate &&
       !activeProposalLocked &&
@@ -721,6 +725,12 @@ export function KpmListView({
       onReorderSlot &&
       mergedSlots.length > 1
   );
+
+  useEffect(() => {
+    if (!canDragReorder && dragState) {
+      setDragState(null);
+    }
+  }, [canDragReorder, dragState]);
 
   const slotZones = useMemo(
     () =>
@@ -955,9 +965,6 @@ export function KpmListView({
     setPekerjaanFilter('all');
   };
 
-  const isDesktopWeb = useIsDesktopWeb();
-  const isNativeApp = !isDesktopWeb;
-
   return (
     <div className={`min-h-screen pb-28 ${!isNativeApp ? 'md:pb-12' : ''}`}>
       {/* Sticky Header (Native APK only) */}
@@ -1123,16 +1130,11 @@ export function KpmListView({
               <p className="text-[11px] text-teal-800/85">
                 {isNativeApp ? (
                   <>
-                    Tarik pegangan <strong>⋮⋮</strong> di kiri nomor urut untuk memindahkan baris langsung (Drag &amp; Drop), atau geser kiri untuk tombol <strong>↑ / ↓</strong> &amp; <strong>Edit</strong>. Item otomatis menyesuaikan zona kuota proposal.
+                    Geser baris ke kiri untuk memindahkan urutan <strong>↑ / ↓</strong> atau <strong>Edit</strong>. Fitur tarik langsung (Drag &amp; Drop) hanya aktif di versi desktop.
                   </>
                 ) : (
                   <>
-                    <span className="hidden md:inline">
-                      Tarik pegangan <strong>⋮⋮</strong> pada kolom No untuk memindahkan baris langsung (Drag &amp; Drop), atau gunakan tombol <strong>↑ / ↓</strong>. Item bantuan otomatis menyesuaikan zona kuota &amp; hirarki proposal jika melewati batas item.
-                    </span>
-                    <span className="md:hidden">
-                      Tarik pegangan <strong>⋮⋮</strong> di kiri nomor urut untuk memindahkan baris langsung (Drag &amp; Drop), atau geser kiri untuk tombol <strong>↑ / ↓</strong> &amp; <strong>Edit</strong>.
-                    </span>
+                    Tarik pegangan <strong>⋮⋮</strong> pada kolom No untuk memindahkan baris langsung (Drag &amp; Drop), atau gunakan tombol <strong>↑ / ↓</strong>. Item bantuan otomatis menyesuaikan zona kuota &amp; hirarki proposal jika melewati batas item.
                   </>
                 )}
               </p>
