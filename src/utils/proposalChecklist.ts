@@ -46,9 +46,9 @@ export const MANUAL_PROPOSAL_CHECKLIST_ITEMS: ManualChecklistItemConfig[] = [
     key: 'dinas',
     timeKey: 'dinasAt',
     label: 'Dinas',
-    shortLabel: 'Antar Dinas',
-    description: 'Proposal sudah diantar ke Dinas terkait',
-    donePrefix: 'Diantar',
+    shortLabel: 'Serah Dinas',
+    description: 'Kelengkapan berkas penyerahan bantuan sudah diserahkan ke Dinas terkait',
+    donePrefix: 'Diserahkan',
   },
   {
     key: 'laporanFoto',
